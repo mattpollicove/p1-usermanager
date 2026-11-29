@@ -209,7 +209,7 @@ Preferences:
 - Color scheme: Choose Light, Dark, Solarized Light/Dark, Dracula, Nord, or Classic Blue (white on blue).
 - Cmd/Ctrl+D: Toggle between Light and Dark themes.
 - Auto-connect: Automatically connect to the last working profile on startup.
-- Theme preference is saved and restored on startup.
+- Color scheme changes are saved immediately, even if Preferences is cancelled, and restored on startup.
 
 See the User Management help for information about working with users.
 """
@@ -295,8 +295,16 @@ between PingOne and external directories (CSV or LDAP).
 
 Importing Groups:
 - Import from CSV: Load group definitions and direct user memberships from a CSV file.
-  • Use this to bulk-create groups and assign members in PingOne.
-  • Optional: replace existing direct memberships in PingOne groups with the source data.
+  • Download CSV Template saves the standard headers; add your own data rows.
+  • Map source columns to group fields, including record_type, in the mapping dialog.
+    Source headers must be nonempty and unique; each mapped target must be unique.
+  • Use group, nesting, and membership record types for group definitions, parent/child
+    relationships, and direct user memberships. Users must already exist in PingOne.
+  • A members cell contains a JSON array of usernames, or a delimiter-separated list
+    if you specify a delimiter. Escape the delimiter with a backslash when needed.
+  • Select "Remember mapping for this profile" to reuse the mapping.
+  • Imports are additive by default. You can select existing groups for replacement
+    of direct memberships and review removals before applying changes.
   
 - Import from LDAP: Synchronize groups and memberships from an LDAP directory (AD, OpenLDAP, etc.).
   • Supports both memberOf (backlinks) and memberUid/member (direct) membership models.
@@ -309,13 +317,13 @@ Exporting Groups:
   
 - Export to LDAP: Synchronize PingOne groups and memberships back to an LDAP directory.
   • Creates or updates groups and their direct membership entries.
-  • Nesting (groups as members of groups) and inherited memberships are supported.
+  • Explicit nesting is supported; inherited memberships are not written as direct memberships.
   • Requires an LDAP directory configured in Manage LDAP Connections.
 
 Requirements:
 - You must be connected to a PingOne environment (see Configuration tab).
 - For LDAP operations, an LDAP directory must be configured via Manage LDAP Connections.
-- The Groups tab buttons are disabled until a PingOne connection is established.
+- Group import/export buttons require profile credentials. The CSV template can be saved without them.
 
 For detailed information about group management workflows, see the Configuration and User Management help.
 """

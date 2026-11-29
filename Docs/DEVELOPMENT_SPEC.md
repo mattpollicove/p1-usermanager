@@ -1,7 +1,7 @@
 # PingOne UserManager - Development Specification
 
-**Version:** 0.859 (Alpha)
-**Last Updated:** November 23, 2026
+**Version:** 0.863 (Alpha)
+**Last Updated:** November 29, 2026
 **Status:** Active Development  
 **Focus Area:** LDAP Certificate Management & Group Transfer
 
@@ -47,13 +47,13 @@ p1-usermanager/
 │   ├── __init__.py
 │   ├── main_window.py       # Main application window
 │   ├── dialogs.py           # Reusable dialog components
-│   └── themes.py            # Theme management (light/dark modes)
+│   └── themes.py            # Theme management
 ├── workers.py               # Background worker tasks (QRunnable)
 ├── profiles.json            # Profile configurations storage
 ├── user_schema.json         # JSON schema for user validation
 ├── requirements.txt         # Python dependencies
 ├── README.md                # User documentation
-├── CHANGELOG.md             # Version history
+├── Docs/CHANGELOG.md        # Version history
 └── DEVELOPMENT_RULES.md     # Development guidelines
 ```
 
@@ -245,6 +245,7 @@ self.theme_manager = ThemeManager()
 | `JSONViewDialog` | View/edit JSON attributes | Syntax highlighting, formatted display |
 | `TextViewDialog` | View log file contents | Read-only text display |
 | `AttributeMappingDialog` | Map CSV/LDIF to PingOne attributes | Dropdown mapping, remember preferences |
+| `GroupCsvMappingDialog` | Map group CSV columns to group import fields | Suggested and per-profile remembered mappings |
 | `ExportOptionsDialog` | Configure export options | All/selected users, all/visible columns |
 | `NewProfileDialog` | Create new profile | Credential entry, show/hide secret toggle |
 | `ProfileManagerDialog` | Manage saved profiles | List profiles, delete, create new, test connection |
@@ -271,6 +272,7 @@ self.theme_manager = ThemeManager()
 - Dark, Solarized Light/Dark, Dracula, Nord, and Classic Blue palettes
 - Classic Blue uses white text on a blue background
 - Color scheme selection in File → Preferences
+- Scheme changes are saved immediately, even if Preferences is cancelled
 - Cmd/Ctrl+D toggles between Light and Dark
 - Theme persistence in `profiles.json` (__meta__ section)
 - Per-theme button styling for visual consistency
@@ -1031,7 +1033,7 @@ app = BUNDLE(exe, name='UserManager.app', icon='icon.icns')
   - `memberUid`: group-side POSIX user names that must be resolved to users.
   - `memberOf`: reverse/back-link data; import only on servers where the attribute reports direct membership. Do not select this mode for a transitive or computed effective-membership attribute.
 - Parse DNs with LDAP-aware parsing; never split DN values on commas. Preserve multi-valued attributes as lists until serialization. Do not flatten relationship values into ordinary user attributes.
-- Use one CSV with a `record_type` column for the standard import/export format. Write one row per group, nested-group edge, or direct user membership. When mapping a multi-value cell from an existing CSV, use a JSON array by default. If delimiter-based parsing is selected, the value delimiter must differ from the CSV delimiter and support escaping. Reject malformed or ambiguous values during preflight.
+- Use one CSV with typed group, nesting, and membership rows. The standard header uses `record_type`; the mapping dialog also accepts a differently named source column mapped to that field. Source headers must be nonempty and unique, and target mappings must be unique. The Groups tab can save a header-only template. Write one row per group, nested-group edge, or direct user membership. A multi-value members cell uses a JSON array by default. If delimiter-based parsing is selected, the value delimiter must differ from the CSV delimiter and support escaping. Reject malformed or ambiguous values during preflight.
 - LDAP export writes the configured group-side membership attribute (`member`, `uniqueMember`, or `memberUid`), never `memberOf`. If the selected target schema cannot represent nesting present in the export, block the export during preflight rather than dropping edges or flattening inherited access. An explicit direct-membership-only export can be considered separately.
 - LDAP requires certificate-validated LDAPS or StartTLS. Search scopes must include all referenced entries. LDAP export is additive; it does not recreate PingOne population boundaries in LDAP. New AD groups are global distribution groups, not security groups. Creating POSIX groups requires a starting `gidNumber`; creating `groupOfNames` or `groupOfUniqueNames` requires at least one member. LDAP primary-group associations and dynamic membership rules are not transferred.
 - Import execution order:

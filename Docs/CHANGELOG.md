@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.863] - 2026-11-29
+### Added
+- Group CSV column mapping with optional per-profile mapping and a downloadable header template.
+- Color scheme choices including Solarized, Dracula, Nord, and Classic Blue.
+
+### Changed
+- Improved group CSV header validation and Windows launcher and configuration layout.
+- Color scheme selections apply and save immediately, including when Preferences is cancelled.
+
+### Fixed
+- Preserve the selected color scheme across restarts when auto-connect is enabled.
+
 ## [0.859] - 2026-11-23
 ### Added
 - **Certificate Details Viewer**: New "View Certificate Details" button in LDAPS certificate acceptance dialog

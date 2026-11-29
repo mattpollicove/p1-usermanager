@@ -1,12 +1,15 @@
 # Groups Tab Implementation - README
 
+This is a historical implementation overview. For current CSV formats and import steps,
+see [Importing and Exporting Groups](../README.md#importing-and-exporting-groups).
+
 ## 📌 Quick Start
 
 The **Groups** tab has been successfully added to the main UI of PingOne User Manager. Group management operations (Import/Export) that were previously accessible only through the menu bar are now featured in a dedicated, discoverable tab.
 
 ### What's New?
 - **New "Groups" Tab** appears as the 3rd tab in the main window
-- **4 Group Buttons**: Import from CSV, Import from LDAP, Export to CSV, Export to LDAP
+- **Group Operations**: Import from CSV or LDAP, export to CSV or LDAP, and download a CSV template
 - **Smart Connection Validation**: Buttons automatically enable/disable based on PingOne connection
 - **User Guidance**: Tooltips, help text, and status messages for better UX
 
@@ -68,13 +71,14 @@ This implementation includes **5 comprehensive documentation files**:
 ### For End Users
 1. Launch PingOne User Manager
 2. Look for the new **"Groups"** tab (3rd tab in main window)
-3. Groups buttons will be disabled until you connect to PingOne
-4. Go to **Configuration tab** → Enter credentials → Click **Connect**
-5. Return to **Groups tab** → All buttons now enabled
+3. Group import/export buttons require profile credentials; downloading the CSV template does not
+4. On the **Configuration** tab, enter credentials, select **Connect** under **Action**, and click **Execute**
+5. Return to the **Groups** tab
 6. Click the desired button to perform group operations
 
 **What can you do?**
-- **Import from CSV**: Load groups from a CSV file into PingOne
+- **Import from CSV**: Map CSV columns and load groups into PingOne
+- **Download CSV Template**: Save the standard group CSV headers
 - **Import from LDAP**: Load groups from an LDAP directory into PingOne
 - **Export to CSV**: Save PingOne groups to a CSV file
 - **Export to LDAP**: Sync PingOne groups to an LDAP directory
@@ -122,15 +126,16 @@ Groups Tab
 ├── Introduction Label
 ├── Import Groups Section
 │   ├── [Import from CSV] Button
-│   └── [Import from LDAP] Button
+│   ├── [Import from LDAP] Button
+│   └── [Download CSV Template] Button
 └── Export Groups Section
     ├── [Export to CSV] Button
     └── [Export to LDAP] Button
 ```
 
 ### Smart Connection Management
-- **Disconnected State**: Buttons disabled (gray), helpful message shown
-- **Connected State**: Buttons enabled (blue/active), ready to use
+- **Missing Credentials**: Import/export buttons disabled, helpful message shown; the template remains available
+- **Credentials Present**: Import/export buttons enabled
 - **Profile Change**: Button states update automatically
 - **Connection Lost**: Buttons disabled with guidance message
 

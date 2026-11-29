@@ -1,5 +1,8 @@
 # Groups Management Tab Implementation
 
+This is a historical implementation overview. For current group CSV import steps,
+see [Importing and Exporting Groups](../README.md#importing-and-exporting-groups).
+
 ## Overview
 Added a dedicated **Groups** tab to the main UI for managing group memberships and synchronizing groups between PingOne and external directories (CSV or LDAP). Previously, group management was accessible only through the menu bar.
 
