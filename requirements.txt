@@ -13,6 +13,6 @@ pyobjc-framework-LocalAuthentication; sys_platform == 'darwin'
 jsonschema
 # SSL certificate handling and parsing for LDAP/LDAPS connections
 cryptography
-# Note: test_connection.py is a standalone legacy diagnostic that imports
+# Note: tests/test_connection.py is a standalone legacy diagnostic that imports
 # pymysql. The app itself is JDBC-only, so pymysql is intentionally not a
 # requirement here.

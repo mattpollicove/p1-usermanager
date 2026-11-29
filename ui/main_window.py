@@ -163,10 +163,12 @@ Connecting to PingOne:
 3. Enter the Environment ID, Client ID, and Client Secret in the respective fields.
     The Client Secret is stored securely in your system keychain.
 
-4. Click "Save Profile" to persist credentials and settings.
+4. Select "Test Credentials" under Action and click "Execute" to test the connection.
+
+5. Select "Save Profile" under Action and click "Execute" to persist credentials and settings.
     (Alternatively, use "New Connection" to clear fields and enter a new profile.)
 
-5. Click "Connect" to authenticate and fetch users from PingOne.
+6. Select "Connect" under Action and click "Execute" to authenticate and fetch users.
 
 Profile Settings:
 - Credentials (Env ID, Client ID, Secret) are saved per-profile.
@@ -204,10 +206,10 @@ Status Bar:
 Preferences:
 - Access via File → Preferences (Cmd/Ctrl+,) or the application menu on macOS.
 - Contains all application settings and runtime options.
-- Dark Mode: Toggle between light and dark themes (Cmd/Ctrl+D).
+- Color scheme: Choose Light, Dark, Solarized Light/Dark, Dracula, Nord, or Classic Blue (white on blue).
+- Cmd/Ctrl+D: Toggle between Light and Dark themes.
 - Auto-connect: Automatically connect to the last working profile on startup.
 - Theme preference is saved and restored on startup.
-- Dark mode applies a comfortable color scheme for low-light environments.
 
 See the User Management help for information about working with users.
 """
@@ -1012,8 +1014,15 @@ class MainWindow(QtWidgets.QMainWindow):
             friendly_cb = QtWidgets.QCheckBox("Use Friendly Column Names")
             friendly_cb.setChecked(self.use_friendly_names_action.isChecked())
 
-            dark_cb = QtWidgets.QCheckBox("Dark Mode")
-            dark_cb.setChecked(self.dark_mode_action.isChecked())
+            theme_combo = QtWidgets.QComboBox()
+            for theme_id, theme_label in ThemeManager.THEME_OPTIONS:
+                theme_combo.addItem(theme_label, theme_id)
+            theme_combo.setCurrentIndex(
+                theme_combo.findData(self.theme_manager.get_current_theme())
+            )
+            theme_combo.currentIndexChanged.connect(
+                lambda: self.apply_theme(theme_combo.currentData())
+            )
 
             success_cb = QtWidgets.QCheckBox("Show User Update Success Messages")
             success_cb.setChecked(self.show_user_update_success_action.isChecked())
@@ -1047,7 +1056,7 @@ class MainWindow(QtWidgets.QMainWindow):
             form.addRow(auto_connect_cb)
             form.addRow(json_cb)
             form.addRow(friendly_cb)
-            form.addRow(dark_cb)
+            form.addRow("Color scheme:", theme_combo)
             form.addRow(success_cb)
             form.addRow(prompt_delete_cb)
             form.addRow(hide_links_cb)
@@ -1090,9 +1099,6 @@ class MainWindow(QtWidgets.QMainWindow):
 
             self.use_friendly_names_action.setChecked(friendly_cb.isChecked())
             self.toggle_friendly_names()
-
-            self.dark_mode_action.setChecked(dark_cb.isChecked())
-            self.toggle_theme()
 
             self.show_user_update_success_action.setChecked(success_cb.isChecked())
             self.on_show_user_update_success_toggled(self.show_user_update_success_action.isChecked())
@@ -1314,6 +1320,9 @@ class MainWindow(QtWidgets.QMainWindow):
         
         # --- Config Tab ---
         env_tab = QtWidgets.QWidget(); env_lay = QtWidgets.QVBoxLayout(env_tab)
+        env_scroll = QtWidgets.QScrollArea()
+        env_scroll.setWidgetResizable(True)
+        env_scroll.setWidget(env_tab)
         prof_group = QtWidgets.QGroupBox("Profiles")
         prof_form = QtWidgets.QFormLayout(prof_group)
         self.profile_list = QtWidgets.QComboBox()
@@ -1326,25 +1335,15 @@ class MainWindow(QtWidgets.QMainWindow):
         cred_group = QtWidgets.QGroupBox("Credentials")
         cred_form = QtWidgets.QFormLayout(cred_group)
         self.env_id, self.cl_id = QtWidgets.QLineEdit(), QtWidgets.QLineEdit()
-        # Ensure fields can accept/display up to 40 characters
-        # Compute font metrics once and reuse to avoid repeated calls.
-        fm = QtWidgets.QLineEdit().fontMetrics()
-        small_width = fm.horizontalAdvance('M' * 40)
+        # Allow full-length IDs without forcing the form wider than the window.
         for le in (self.env_id, self.cl_id):
             le.setMaxLength(40)
-            le.setMinimumWidth(small_width)
 
         # Client secret with show/hide toggle — allow longer secrets.
         # Env ID / Client ID fields stay at 40 chars, but client secrets
-        # can be longer (e.g. rotated/legacy secrets). Allow up to 100
-        # characters and set the same visual width for consistency.
+        # can be longer (e.g. rotated/legacy secrets). Allow up to 100 characters.
         self.cl_sec = QtWidgets.QLineEdit()
-        # Accept up to 100 characters for client secrets.
         self.cl_sec.setMaxLength(100)
-        # Use the previously computed font metrics to compute a reasonable
-        # minimum width for longer client secrets instead of recomputing.
-        long_width = fm.horizontalAdvance('M' * 100)
-        self.cl_sec.setMinimumWidth(long_width)
         self.cl_sec.setEchoMode(QtWidgets.QLineEdit.Password)
         secret_layout = QtWidgets.QHBoxLayout()
         secret_layout.setContentsMargins(0, 0, 0, 0)
@@ -1365,10 +1364,14 @@ class MainWindow(QtWidgets.QMainWindow):
         for le in (self.env_id, self.cl_id, self.cl_sec):
             le.textChanged.connect(self._new_conn_field_edited)
 
-        # Swap Test Credentials and Save Profile positions per request
-        cred_form.addRow("Env ID:", self.env_id); cred_form.addRow("Client ID:", self.cl_id)
-        cred_form.addRow("Secret:", secret_widget);
         self.config_action_combo = QtWidgets.QComboBox()
+        self.config_action_combo.setSizeAdjustPolicy(
+            QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.config_action_combo.setMinimumContentsLength(16)
+        self.config_action_combo.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Maximum, QtWidgets.QSizePolicy.Policy.Fixed
+        )
         self.config_action_combo.addItems([
             "Test Credentials",
             "New Connection",
@@ -1384,11 +1387,15 @@ class MainWindow(QtWidgets.QMainWindow):
         ])
         self.config_action_combo.setToolTip("Select a configuration action")
         self.config_action_execute_btn = QtWidgets.QPushButton("Execute")
+        self.config_action_execute_btn.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed
+        )
         self.config_action_execute_btn.clicked.connect(self.execute_config_action)
-        config_action_row = QtWidgets.QHBoxLayout()
-        config_action_row.addWidget(self.config_action_combo)
-        config_action_row.addWidget(self.config_action_execute_btn)
-        cred_form.addRow("Action:", config_action_row)
+        cred_form.addRow(QtWidgets.QLabel("Action:"))
+        cred_form.addRow(self.config_action_combo)
+        cred_form.addRow(self.config_action_execute_btn)
+        cred_form.addRow("Env ID:", self.env_id); cred_form.addRow("Client ID:", self.cl_id)
+        cred_form.addRow("Secret:", secret_widget)
 
         # Preserve keyboard shortcuts for frequent configuration actions.
         self.shortcut_save_profile = QtGui.QShortcut(QtGui.QKeySequence(SHORTCUT_MODIFIER | QtCore.Qt.Key.Key_P), self)
@@ -1644,6 +1651,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_import_groups_ldap.clicked.connect(lambda: self._open_group_transfer(True, "LDAP"))
         self.btn_import_groups_ldap.setToolTip("Load group definitions and memberships from an LDAP directory")
         import_buttons_lay.addWidget(self.btn_import_groups_ldap)
+
+        self.btn_csv_template = QtWidgets.QPushButton("Download CSV Template")
+        self.btn_csv_template.clicked.connect(self._save_group_csv_template)
+        self.btn_csv_template.setToolTip("Save the supported header format for importing PingOne groups")
+        import_buttons_lay.addWidget(self.btn_csv_template)
         import_buttons_lay.addStretch()
         
         groups_controls_lay.addLayout(import_buttons_lay)
@@ -1671,7 +1683,7 @@ class MainWindow(QtWidgets.QMainWindow):
         groups_lay.addWidget(groups_controls)
         groups_lay.addStretch()
         
-        self.tabs.addTab(env_tab, "Configuration")
+        self.tabs.addTab(env_scroll, "Configuration")
         self.tabs.addTab(user_tab, "User Management")
         self.tabs.addTab(groups_tab, "Groups")
         self.tabs.currentChanged.connect(self.on_main_tab_changed)
@@ -2319,7 +2331,8 @@ class MainWindow(QtWidgets.QMainWindow):
         # Load app-level auto-connect setting if present
         try:
             meta = cfg.get('__meta__', {})
-            self.auto_connect_cb.setChecked(bool(meta.get('auto_connect_last', False)))
+            with QtCore.QSignalBlocker(self.auto_connect_cb):
+                self.auto_connect_cb.setChecked(bool(meta.get('auto_connect_last', False)))
             self.prompt_before_delete = bool(meta.get('prompt_before_delete', True))
         except Exception:
             pass
@@ -2495,8 +2508,10 @@ class MainWindow(QtWidgets.QMainWindow):
             meta['prompt_before_delete'] = bool(getattr(self, 'prompt_before_delete', True))
             cfg['__meta__'] = meta
             self._write_config(cfg)
-        except Exception:
-            pass
+        except (OSError, ValueError, TypeError) as exc:
+            QtWidgets.QMessageBox.critical(
+                self, "Save Settings", f"Could not save application settings: {exc}"
+            )
 
     def save_profile_option(self):
         """Persist per-profile UI options like showing API calls in status bar."""
@@ -3385,6 +3400,27 @@ class MainWindow(QtWidgets.QMainWindow):
     def _open_group_transfer(self, importing, source):
         from ui.group_transfer import run_transfer
         run_transfer(self, importing, source)
+
+    def _save_group_csv_template(self):
+        import csv
+
+        from api.group_transfer import FIELDS
+
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save Group CSV Template", "groups_template.csv", "CSV files (*.csv)"
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as file:
+                csv.writer(file).writerow(FIELDS)
+            QtWidgets.QMessageBox.information(
+                self, "Save Group CSV Template", f"Saved the CSV template to {path}"
+            )
+        except OSError as exc:
+            QtWidgets.QMessageBox.critical(
+                self, "Save Group CSV Template", f"Could not save the template: {exc}"
+            )
 
     def build_group_structure(self):
         """Build P1 group structure from LDAP/AD groups."""
@@ -6705,6 +6741,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.env_id.clear()
         self.cl_id.clear()
         self.cl_sec.clear()
+        self.config_action_combo.setCurrentText("Test Credentials")
         self.env_id.setFocus()
         # track that we should prompt when all three fields are filled
         self._new_conn_mode = True
@@ -6804,14 +6841,20 @@ class MainWindow(QtWidgets.QMainWindow):
         """Toggle between light and dark mode."""
         enabled = self.dark_mode_action.isChecked()
         theme = ThemeManager.DARK if enabled else ThemeManager.LIGHT
+        self.apply_theme(theme)
+
+    def apply_theme(self, theme_name: str):
+        """Apply and persist a selected color scheme."""
         app = QtWidgets.QApplication.instance()
         if app:
-            self.theme_manager.set_theme(theme, app)
+            self.theme_manager.set_theme(theme_name, app)
+            self.dark_mode_action.setChecked(
+                self.theme_manager.get_current_theme() == ThemeManager.DARK
+            )
             # Update delete button style to match new theme
             if hasattr(self, 'btn_del') and self.btn_del is not None:
                 self.btn_del.setStyleSheet(self.theme_manager.get_delete_button_style())
             self.save_app_settings()
-            msg = "Dark mode enabled" if enabled else "Light mode enabled"
 
 
     def load_theme_preference(self):
@@ -6823,7 +6866,9 @@ class MainWindow(QtWidgets.QMainWindow):
             app = QtWidgets.QApplication.instance()
             if app:
                 self.theme_manager.set_theme(theme, app)
-                self.dark_mode_action.setChecked(theme == ThemeManager.DARK)
+                self.dark_mode_action.setChecked(
+                    self.theme_manager.get_current_theme() == ThemeManager.DARK
+                )
                 # Update delete button style to match loaded theme
                 if hasattr(self, 'btn_del') and self.btn_del is not None:
                     self.btn_del.setStyleSheet(self.theme_manager.get_delete_button_style())

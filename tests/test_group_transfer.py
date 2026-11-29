@@ -146,6 +146,38 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "CSV line 2"):
             read_csv(io.StringIO("record_type,group_key,name,members\ngroup,g,Group,{}\n"))
 
+    def test_typed_csv_header_errors_are_actionable(self):
+        cases = (
+            ("name,group_key\nTeam,g\n", "missing required header 'record_type'"),
+            ("record_type,group_key,group_key\ngroup,g,g\n", "duplicate headers: 'group_key'"),
+            ("record_type,group_key,\ngroup,g,x\n", "blank header"),
+        )
+        for csv_text, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    read_csv(io.StringIO(csv_text))
+
+    def test_typed_csv_header_mapping(self):
+        stream = io.StringIO(newline="")
+        csv.writer(stream).writerows([
+            ("kind", "team_id", "team_name", "member_names"),
+            ("group", "team", "Engineering", json.dumps(["alice", "bob"])),
+        ])
+        mapping = {
+            "kind": "record_type",
+            "team_id": "group_key",
+            "team_name": "name",
+            "member_names": "members",
+        }
+        data = read_csv(io.StringIO(stream.getvalue()), mapping=mapping)
+        self.assertEqual(data.groups["team"].name, "Engineering")
+        self.assertIn(Membership("team", "alice"), data.members)
+
+    def test_typed_csv_mapping_rejects_duplicate_targets(self):
+        stream = io.StringIO("one,two\na,b\n")
+        with self.assertRaisesRegex(ValueError, "Duplicate CSV mappings"):
+            read_csv(io.StringIO(stream.getvalue()), mapping={"one": "name", "two": "name"})
+
     def test_ldap_dialects_and_ranged_values(self):
         user = {"dn": r"cn=Smith\, Alex,ou=users,dc=test", "attributes": {
             "uid": ["alex"], "uniqueIdentifier": ["'0101'B"], "memberOf": ["cn=G,ou=groups,dc=test"]}}

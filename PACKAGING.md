@@ -625,4 +625,4 @@ jobs:
 After packaging:
 - Review [INSTALL.md](INSTALL.md) for development setup
 - Check [README.md](README.md) for feature documentation
-- Update [CHANGELOG.md](CHANGELOG.md) with release notes
+- Update [CHANGELOG.md](Docs/CHANGELOG.md) with release notes

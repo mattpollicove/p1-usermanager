@@ -11,6 +11,7 @@ from api.client import PingOneClient
 from api.group_transfer import apply_import, export_pingone, preflight, read_csv, write_csv
 from api.pingone_groups import PingOneGroups
 from ui.background import background
+from ui.dialogs import GroupCsvMappingDialog
 
 logger = logging.getLogger(__name__)
 
@@ -682,20 +683,45 @@ def run_transfer(window, importing, source):
                 path, _ = QtWidgets.QFileDialog.getOpenFileName(window, title, "", "CSV files (*.csv)")
                 if not path:
                     return
-                column, ok = QtWidgets.QInputDialog.getText(
-                    window, title, "Optional existing CSV column with JSON arrays of usernames (blank for standard format):")
-                if not ok:
+                with open(path, newline="", encoding="utf-8-sig") as file:
+                    reader = csv.DictReader(file, strict=True)
+                    headers = reader.fieldnames or []
+                    sample_row = next(reader, None)
+                prof_name = window.profile_list.currentText() if hasattr(window, "profile_list") else ""
+                initial_mapping = {}
+                try:
+                    cfg = window._read_config()
+                    if prof_name and prof_name in cfg:
+                        initial_mapping = cfg[prof_name].get("group_csv_import_mapping", {})
+                except Exception:
+                    pass
+                map_dialog = GroupCsvMappingDialog(
+                    headers,
+                    parent=window,
+                    initial_mapping=initial_mapping,
+                    sample_row=sample_row,
+                )
+                if map_dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
                     return
+                mapping = map_dialog.get_mapping()
                 delimiter = ""
-                if column.strip():
+                if "members" in mapping.values():
                     delimiter, ok = QtWidgets.QInputDialog.getText(
                         window, title, "Multi-value delimiter (blank for JSON; use backslash to escape the delimiter):")
                     if not ok:
                         return
+                if map_dialog.remember_mapping():
+                    try:
+                        cfg = window._read_config()
+                        if prof_name:
+                            cfg.setdefault(prof_name, {})["group_csv_import_mapping"] = mapping
+                            window._write_config(cfg)
+                    except Exception:
+                        pass
 
                 def load(_):
                     with open(path, newline="", encoding="utf-8-sig") as file:
-                        return read_csv(file, column.strip() or "members", delimiter)
+                        return read_csv(file, "members", delimiter, mapping=mapping)
             else:
                 def load(_):
                     with ldap_groups.connect(config) as conn:

@@ -345,7 +345,7 @@ sudo apt-get install kwalletmanager
 
 If you encounter issues not covered here:
 1. Check the [README.md](README.md) for additional information
-2. Review the [CHANGELOG.md](CHANGELOG.md) for version-specific notes
+2. Review the [CHANGELOG.md](Docs/CHANGELOG.md) for version-specific notes
 3. Open an issue on the project repository
 
 ## Updating
@@ -386,5 +386,5 @@ To remove the application:
 
 After successful installation:
 - Read the [README.md](README.md) for feature documentation
-- Review [DEVELOPMENT_SPEC.md](DEVELOPMENT_SPEC.md) if you plan to contribute
+- Review [DEVELOPMENT_SPEC.md](Docs/DEVELOPMENT_SPEC.md) if you plan to contribute
 - Configure your first profile and start managing users!

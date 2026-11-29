@@ -3304,6 +3304,60 @@ class DatabaseMappingDialog(QtWidgets.QDialog):
         return bool(self.remember_cb.isChecked())
 
 
+class GroupCsvMappingDialog(DatabaseMappingDialog):
+    """Mapping dialog for typed PingOne group CSV imports."""
+
+    def __init__(self, source_headers, parent=None, initial_mapping=None, sample_row=None):
+        group_fields = [
+            "record_type", "group_key", "name", "scope", "description", "external_id",
+            "child_key", "parent_key", "username", "user_id", "members",
+        ]
+        super().__init__(
+            source_headers,
+            group_fields,
+            direction="import",
+            sample_row=sample_row,
+            initial_mapping=initial_mapping,
+            parent=parent,
+        )
+        self.setWindowTitle("Group CSV Mapping")
+        for index in range(self.layout().count()):
+            item = self.layout().itemAt(index)
+            label = item.widget() if item else None
+            if isinstance(label, QtWidgets.QLabel):
+                label.setText("CSV column -> Group import field")
+                break
+        self.remember_cb.setText("Remember mapping for this profile")
+
+    def _suggest_pingone_attr(self, column_name: str, phone_type: str = "") -> str:
+        aliases = {
+            "groupid": "group_key",
+            "groupkey": "group_key",
+            "groupname": "name",
+            "type": "record_type",
+            "recordtype": "record_type",
+            "description": "description",
+            "externalid": "external_id",
+            "child": "child_key",
+            "childkey": "child_key",
+            "parent": "parent_key",
+            "parentkey": "parent_key",
+            "member": "username",
+            "members": "members",
+            "memberlist": "members",
+            "userid": "user_id",
+            "username": "username",
+        }
+        normalized = "".join(character for character in str(column_name).lower() if character.isalnum())
+        candidate = aliases.get(normalized)
+        if candidate:
+            return candidate
+        for field in self.pingone_attrs:
+            if "".join(character for character in str(field).lower() if character.isalnum()) == normalized:
+                return field
+        return ""
+
+
 class LDAPMappingDialog(DatabaseMappingDialog):
     """Mapping dialog for LDAP directory attributes and PingOne attributes.
 

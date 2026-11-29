@@ -2,16 +2,16 @@ This README is generated based on the initial public release of the code except 
 I went for a basic UI with nothing too flashy just to establish the project. There are a lot of places I'd like to take this, but I'm also interrested to see what other 
 people would like to do with this application. The sky's the limit to be sure!
 
-PingOne UserManager (v0.859 - Alpha)
+PingOne UserManager (v0.863 - Alpha)
 
-⚠️ **Alpha Release**: Version 0.859 includes robust LDAP certificate management with self-signed certificate support, certificate details viewer, and cross-platform font optimizations. Please report issues or send requests—thank you!
+⚠️ **Alpha Release**: Version 0.863 includes persistent color schemes and group CSV import mapping. Please report issues or send requests—thank you!
 
-**Version 0.859 Updates**:
-- ✅ Self-signed LDAP certificate support in group transfer operations
-- ✅ Certificate details viewer in acceptance dialogs
-- ✅ Fixed cryptography library deprecation warnings
-- ✅ Cross-platform monospace font optimization (eliminates ~105ms startup delay)
-- ✅ Improved table item styling for certificate viewer
+**Version 0.863 Updates**:
+- Color scheme selection and persistence across restarts
+- Group CSV import mapping, header diagnostics, and template
+- Windows launcher and configuration layout improvements
+
+**Last updated:** 2026-11-29 13:56:42 EST (UTC-05:00)
 
 PingOne UserManager is a robust, cross-platform desktop application designed for IT administrators to manage PingOne identity environments. It simplifies complex administrative tasks like bulk user deletion, nested attribute editing, and environment synchronization through a clean, multi-threaded GUI.
 
@@ -28,7 +28,7 @@ Bulk Operations: Select and delete multiple users simultaneously with a safe, qu
 
 Live Statistics: Real-time dashboard showing total user and population counts.
 
-Dark Mode: Toggle between light and dark themes for comfortable viewing in any environment. Theme preference is saved and persists across sessions.
+Color Schemes: Choose Light, Dark, Solarized Light/Dark, Dracula, Nord, or Classic Blue (white text on blue) in File → Preferences. The selected scheme is saved across sessions; Cmd+D / Ctrl+D toggles Light and Dark.
 
 🛠️ Technical Architecture
 The application uses a Non-Blocking Worker Pattern. All API communications are handled by QRunnable workers in a dedicated thread pool, ensuring the interface remains responsive even when fetching thousands of users.
@@ -47,6 +47,10 @@ A Worker App with Client Credentials grant type and sufficient Roles (e.g., Iden
 Use the automated setup scripts:
 - **macOS/Linux**: `./setup.sh`
 - **Windows**: `setup.bat`
+
+On Windows, run `run.bat` to create or reuse `.venv`, install
+`requirements.txt`, and start the application. The launcher prefers Python 3.14
+when available; some dependencies may require build tools on newer Python versions.
 
 **Manual Installation:**
 
@@ -67,7 +71,7 @@ source venv/bin/activate  # On Windows: venv\Scripts\activate
 Install dependencies:
 
 ```bash
-pip install pyside6 httpx keyring
+pip install -r requirements.txt
 ```
 
 Optional (local JSON Schema validation):
@@ -92,7 +96,9 @@ Navigate to the Configuration tab.
 
 Enter your Environment ID, Client ID, and Client Secret.
 
-Click Save Profile.
+Select **Test Credentials** under Action and click **Execute** to test the connection.
+Then select **Save Profile** and click **Execute** to save it. Scroll the Configuration
+tab if its controls do not fit in the window.
 
 macOS Keychain Notes:
 
@@ -103,7 +109,7 @@ macOS Keychain Notes:
 
 Sync Data:
 
-Click Connect. The app will fetch your population mapping and user list.
+Select **Connect** under Action and click **Execute**. The app will fetch your population mapping and user list.
 
 Manage Users:
 
@@ -130,7 +136,7 @@ The active profile name is displayed in the status bar for easy reference.
 
 Customize Appearance:
 
-Toggle Dark Mode from the Settings menu (Cmd+D / Ctrl+D) for comfortable viewing in low-light environments.
+Choose a color scheme in File → Preferences. The selection is saved immediately, even if you cancel the dialog, and restored on restart. Use Cmd+D / Ctrl+D to quickly toggle between Light and Dark.
 
 Exporting Users
 
@@ -142,6 +148,14 @@ Importing Users
 - Import CSV: Use the `Import CSV` button in the User Management toolbar to create users from a CSV file. The CSV should include headers matching the exported column names (dot-notation for nested attributes, e.g. `name.given`). List-valued attributes are stored as JSON strings in the CSV and will be parsed during import.
 - Import/Export Database: Define database connections via **File → Manage DB Connections** or the button on the Configuration tab. Supported backends are MSSQL, MySQL, and Oracle via JDBC only. Prerequisites: install `jaydebeapi` and `JPype1`, then set Driver Path to the correct JDBC `.jar` file for your database vendor (`mssql-jdbc`, `mysql-connector-j`, or `ojdbc`). The recommended on-disk layout is `drivers/mssql/mssql-jdbc-13.4.0.jre11.jar`, `drivers/mysql/mysql-connector-j-9.0.0.jar`, and `drivers/oracle/ojdbc11.jar`. For MSSQL, the connection dialog includes **Encrypt Mode** (`Auto`, `On`, `Off`) so you can require TLS or use compatibility fallback behavior on older/non-TLS listeners. See `INSTALL.md` for vendor download URLs, `JAVA_HOME` setup, verification commands, and quick-start UI values for MSSQL, MySQL, and Oracle. Once a connection is configured, the `Import DB` / `Export DB` buttons on the User Management toolbar open a mapping dialog that lets you map table columns to PingOne attributes (or vice versa).
 - Import LDIF: Use the `Import LDIF` button to import simple LDIF files produced by this app. The importer accepts attribute names where dots may have been replaced by hyphens (e.g., `name-given`), and will attempt to convert them back to nested attributes.
+
+Importing and Exporting Groups
+
+- Group CSV imports use typed rows. The header must include a unique `record_type` column and may use the full exported column set:
+  `record_type,group_key,name,scope,description,external_id,child_key,parent_key,username,user_id,members`
+- Use record type `group` for group definitions, `nesting` for parent/child relationships, and `membership` for direct memberships.
+- Before importing, map source CSV columns to group import fields in the mapping dialog. The mapping can be remembered for the active profile.
+- Click `Download CSV Template` on the Groups page to save the supported header format.
 
 Logging Options
 
@@ -248,7 +262,7 @@ python3 run.py
 ✅ **Profile Management** - Multiple profiles with Keychain integration  
 ✅ **User Management** - View, search, and manage users  
 ✅ **Bulk Operations** - Delete multiple users simultaneously  
-✅ **Dark Mode** - Theme toggle with persistence  
+✅ **Color Schemes** - Light, Dark, Solarized, Dracula, Nord, and white-on-blue options with persistence
 ✅ **LDAP Directory Browser** - Browse LDAP directory structure
 ✅ **Group Transfer** - Migrate groups from LDAP with certificate verification
 

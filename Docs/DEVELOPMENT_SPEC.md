@@ -203,7 +203,7 @@ self.theme_manager = ThemeManager()
 
 1. **Menu Bar**
    - File: New Profile, Manage Profiles, Exit
-   - Settings: Dark Mode, Select Columns, Revert to Defaults, Toggle API Logging
+   - Preferences: Color scheme, Select Columns, Revert to Defaults, Toggle API Logging
    - Logs: Show Logs, Reset Log, Clear All, Archive Logs
    - Help: Configuration Help, User Management Help, About
 
@@ -264,11 +264,14 @@ self.theme_manager = ThemeManager()
 
 ### 3.6 Theme Manager (ui/themes.py)
 
-**Purpose:** Manage application themes (light/dark modes)
+**Purpose:** Manage application color schemes
 
 **Features:**
 - Light theme: System default palette
-- Dark theme: Custom palette with #353535 base color
+- Dark, Solarized Light/Dark, Dracula, Nord, and Classic Blue palettes
+- Classic Blue uses white text on a blue background
+- Color scheme selection in File → Preferences
+- Cmd/Ctrl+D toggles between Light and Dark
 - Theme persistence in `profiles.json` (__meta__ section)
 - Per-theme button styling for visual consistency
 
@@ -509,23 +512,27 @@ self.selected_columns = list(config.get('columns', self.default_columns))
 - Future enhancement (not yet implemented)
 - Would use BulkUpdateWorker pattern
 
-### 5.6 Dark Mode
+### 5.6 Color Schemes
 
 **Implementation:**
-- ThemeManager class with light/dark palettes
-- Toggle via Settings → Dark Mode (Cmd+D / Ctrl+D)
+- ThemeManager class with Light, Dark, Solarized Light/Dark, Dracula, Nord, and Classic Blue palettes
+- Select a scheme via File → Preferences
+- Toggle between Light and Dark with Cmd+D / Ctrl+D
 - Theme persisted in `profiles.json` (__meta__.theme)
 - Applied on startup if saved
 
-**Color Scheme (Dark):**
-- Background: #353535 (dark gray)
-- Base: #232323 (darker gray for input fields)
-- Text: #FFFFFF (white)
-- Highlight: #2A82DA (blue)
-- Disabled: #7F7F7F (medium gray)
+**Classic Blue:**
+- Window background: #00529B
+- Input background: #003F78
+- Text: #FFFFFF
+
+**Dark:**
+- Background: #353535
+- Base: #232323
+- Text: #FFFFFF
 
 **User Flow:**
-1. Settings → Dark Mode (or Cmd+D / Ctrl+D)
+1. File → Preferences → Color scheme
 2. Theme switches immediately
 3. Preference saved to profiles.json
 4. Applied automatically on next launch
@@ -658,7 +665,7 @@ def scale_size(base_size, dpi_scale=None):
 
 | Action | macOS | Windows/Linux |
 |--------|-------|---------------|
-| **Dark Mode** | Cmd+D | Ctrl+D |
+| **Toggle Light/Dark** | Cmd+D | Ctrl+D |
 | **Select Columns** | Cmd+K | Ctrl+K |
 | **Refresh** | Cmd+R | Ctrl+R |
 | **Select All** | Cmd+A | Ctrl+A |
@@ -888,7 +895,7 @@ pyobjc-framework-LocalAuthentication ; macOS only, Touch ID prompts
 jsonschema    # Local JSON schema validation for imports (skipped if absent)
 ```
 
-Note: `test_connection.py` is a standalone legacy diagnostic that imports
+Note: `tests/test_connection.py` is a standalone legacy diagnostic that imports
 `pymysql`. The application itself is JDBC-only, so `pymysql` is intentionally
 not a project requirement.
 

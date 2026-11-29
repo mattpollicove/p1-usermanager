@@ -5,15 +5,13 @@ This document describes the Windows batch file versions of the shell scripts use
 ## Files
 
 ### `run.bat`
-Activates the Python virtual environment and runs the application.
+Creates or reuses `.venv`, installs the requirements, and runs the application.
 
 **Features:**
-- Checks for and creates virtual environment if needed
-- Verifies Python installation
-- Checks for required dependencies (PySide6, httpx, sqlalchemy, ldap3, keyring)
-- Installs missing packages automatically
+- Creates a virtual environment if needed, preferring Python 3.14 when available
+- Installs the packages declared in `requirements.txt`
 - Runs the application (`app.py`)
-- Deactivates virtual environment on exit
+- Stops and reports errors if environment creation or installation fails
 
 **Usage:**
 ```bash
@@ -36,29 +34,15 @@ cleanup_and_run.bat
 
 ## Windows Compatibility
 
-### ANSI Color Codes
-The batch files use ANSI color codes for colored output. These work on:
-- **Windows 10** Build 16257 and later (requires ANSI escape sequences enabled)
-- **Windows 11** (enabled by default)
-
-On older Windows versions or if colors don't appear:
-- Output will still be readable (colors will be stripped)
-- The scripts will function normally
-- Consider enabling ANSI escape sequences if on Windows 10
-
 ### Python Virtual Environment
-The batch files expect a virtual environment at `.\venv`
-- Create with: `python -m venv venv`
+The launcher uses a virtual environment at `.\.venv`
+- Create with: `py -3.14 -m venv .venv`
 - Automatically created by `run.bat` if missing
-- Uses Windows-specific paths: `venv\Scripts\python.exe`
+- Uses Windows-specific paths: `.venv\Scripts\python.exe`
+- Falls back to `python` on PATH if Python 3.14 is unavailable. Some dependencies may require build tools with newer Python versions.
 
 ### Dependencies
-Installs automatically via pip:
-- **PySide6** - Qt GUI framework
-- **httpx** - Async HTTP client
-- **sqlalchemy** - Database ORM
-- **ldap3** - LDAP library
-- **keyring** - Credential storage
+Installs automatically via pip from `requirements.txt`.
 
 ## Equivalent Shell Scripts
 
@@ -74,15 +58,9 @@ Installs automatically via pip:
 - Run: `python --version`
 - If not found, install from https://www.python.org
 
-### "ANSI codes not working"
-- On Windows 10, ensure build 16257+
-- Try running: `reg add HKCU\Console /v VirtualTerminalLevel /t REG_DWORD /d 1`
-- Restart terminal
-
 ### "Virtual environment error"
-- Delete the `venv` folder
-- Run `run.bat` to recreate it
-- Let it rebuild automatically
+- Check that `.venv\Scripts\python.exe` exists and works.
+- If the environment is broken, rename it and run `run.bat` to create a new one.
 
 ### "Permission denied" on file execution
 - Right-click `.bat` file → Properties → Unblock checkbox
@@ -118,22 +96,10 @@ REM Clean restart
 cleanup_and_run.bat
 ```
 
-### Running without color output (if issues)
-Edit `.bat` file and change color codes to empty:
-```batch
-set "BLUE="
-set "GREEN="
-set "YELLOW="
-set "RED="
-set "NC="
-```
-
 ## Technical Details
 
 ### Virtual Environment Activation
-Windows batch uses: `call "%VENV_PATH%\Scripts\activate.bat"`
-
-Equivalent to bash: `source "$VENV_PATH/bin/activate"`
+The launcher runs `.venv\Scripts\python.exe` directly; activation is not needed.
 
 ### Process Termination
 Windows batch uses: `taskkill /PID %%A /F`

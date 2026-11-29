@@ -38,21 +38,50 @@ ROW_FIELDS = {
 }
 
 
-def read_csv(stream, members_column="members", member_delimiter=""):
+def read_csv(stream, members_column="members", member_delimiter="", mapping=None):
     """Read typed records; optional mapped cells contain lists of exact usernames."""
     if member_delimiter and (len(member_delimiter) != 1 or member_delimiter in ',\\\"\r\n'):
         raise ValueError("Membership delimiter must be one character other than comma, quote or backslash.")
     data = Transfer()
     reader = csv.DictReader(stream, strict=True)
     headers = reader.fieldnames or []
-    if "record_type" not in headers or len(headers) != len(set(headers)):
-        raise ValueError("CSV requires a record_type header and unique column names.")
+    if mapping:
+        targets = [target for target in mapping.values() if target and target != "<None>"]
+        duplicates = sorted({target for target in targets if targets.count(target) > 1})
+        if duplicates:
+            raise ValueError("Duplicate CSV mappings: " + ", ".join(repr(target) for target in duplicates))
+        invalid = sorted(target for target in set(targets) if target not in FIELDS)
+        if invalid:
+            raise ValueError("Unknown mapped group fields: " + ", ".join(repr(target) for target in invalid))
+    mapped_targets = set((mapping or {}).values())
+    missing_record_type = "record_type" not in headers and "record_type" not in mapped_targets
+    duplicates = sorted({header for header in headers if header is not None and headers.count(header) > 1})
+    empty_headers = [str(index + 1) for index, header in enumerate(headers)
+                     if header is None or not header.strip()]
+    if missing_record_type or duplicates or empty_headers:
+        problems = []
+        if missing_record_type:
+            problems.append("missing required header 'record_type'")
+        if duplicates:
+            problems.append("duplicate headers: " + ", ".join(repr(header) for header in duplicates))
+        if empty_headers:
+            problems.append("blank header in column(s): " + ", ".join(empty_headers))
+        raise ValueError(
+            "Invalid CSV headers: " + "; ".join(problems) + ". "
+            "Use the exported column order or download the CSV template."
+        )
     if members_column != "members" and (members_column not in headers or members_column in FIELDS):
         raise ValueError("Choose a nonstandard CSV header for the mapped membership list.")
     for row in reader:
         try:
             if None in row or None in row.values():
                 raise ValueError("Row has a different number of cells than the header.")
+            if mapping:
+                source_row = row
+                row = {field: "" for field in FIELDS}
+                for source, target in mapping.items():
+                    if target and target != "<None>" and source in source_row:
+                        row[target] = source_row[source]
             if members_column != "members":
                 if row.get("members"):
                     raise ValueError("Both standard and mapped membership cells are populated.")
