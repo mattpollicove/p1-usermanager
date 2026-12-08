@@ -1,7 +1,7 @@
 # PingOne UserManager - Development Specification
 
-**Version:** 0.863 (Alpha)
-**Last Updated:** November 29, 2026
+**Version:** 0.864 (Alpha)
+**Last Updated:** December 8, 2026
 **Status:** Active Development  
 **Focus Area:** LDAP Certificate Management & Group Transfer
 
@@ -53,8 +53,9 @@ p1-usermanager/
 ├── user_schema.json         # JSON schema for user validation
 ├── requirements.txt         # Python dependencies
 ├── README.md                # User documentation
-├── Docs/CHANGELOG.md        # Version history
-└── DEVELOPMENT_RULES.md     # Development guidelines
+├── CLAUDE.md                # Default Claude Code development rules
+├── DEVELOPMENT_RULES.md     # Development guidelines and checklist
+└── Docs/CHANGELOG.md        # Version history
 ```
 
 ### 2.2 Technology Stack
@@ -190,7 +191,7 @@ class SomeWorker(QtCore.QRunnable):
 
 **Key Attributes:**
 ```python
-APP_VERSION = "0.84"
+APP_VERSION = read_version()  # Read from version.txt
 self.threadpool = QtCore.QThreadPool()
 self.users_cache = []           # Current user list
 self.pop_map = {}               # Population ID -> Name mapping
@@ -973,6 +974,11 @@ app = BUNDLE(exe, name='UserManager.app', icon='icon.icns')
 ---
 
 ## 14. Version History
+
+### v0.864 (December 8, 2026)
+
+- Added project-level `CLAUDE.md` to load the approved development rules and pre-change checklist automatically in Claude Code sessions
+- Continued timestamped session prompt tracking in `PROMPT_LOG.md`
 
 ### v0.84 (In Progress)
 - Database connectivity narrowed to JDBC-only for MSSQL, MySQL, and Oracle

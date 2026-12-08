@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Documentation
+
+- Added project-level `CLAUDE.md` instructions so the approved development rules and pre-change checklist apply automatically to every Claude Code session in this repository.
+
 ## [0.863] - 2026-11-29
 ### Added
 - Group CSV column mapping with optional per-profile mapping and a downloadable header template.

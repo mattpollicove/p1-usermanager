@@ -57,3 +57,10 @@ All user prompts during a session are recorded here with timestamps.
 - **[2026-06-11]** "**com.microsoft.sqlserver.jdbc.SQLServerException: \"encrypt\" property is set to \"true\" and \"trustServerCertificate\" property is set to \"true\" but the driver could not establish a secure connection to SQL Server by using Secure Sockets Layer (SSL) encryption: Error: (unexpected_message) SQL Server did not return a response. The connection has been closed. ClientConnectionId:1bde2dd4-d43e-4049-8db0-cf905243ee33.**"
 - **[2026-09-02]** "are changelog.md and development_spec.md up to date"
 - **[2026-09-02]** "add rule to update changelog.md and development_spec.md on every version number update or push to git"
+
+## Session: 2026-12-08
+
+- **[2026-12-08 16:37:13 EST]** "always use the following rules" [Development rules supplied for plan-ask-execute changes, sequential processing, focused edits, testing, documentation, release updates, prompt/issue logging, platform migration notes, safety, and the pre-change checklist.]
+- **[2026-12-08 16:37:50 EST]** "these rules should be the default for every session. do we need to save as agents.md"
+- **[2026-12-08 16:38:17 EST]** "yes" [Approved creating the project-level CLAUDE.md with the supplied development rules.]
+- **[2026-12-08 16:40:42 EST]** "commit and push to github"
