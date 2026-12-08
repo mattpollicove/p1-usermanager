@@ -137,6 +137,14 @@ def write_csv(stream, data: Transfer):
                              username=member.username, user_id=member.user_id))
 
 
+def write_members_csv(stream, members):
+    writer = csv.DictWriter(stream, FIELDS)
+    writer.writeheader()
+    for member in sorted(members):
+        writer.writerow(dict(record_type="membership", group_key=member.group,
+                             username=member.username, user_id=member.user_id))
+
+
 def child_first(nodes, edges):
     dependencies = dict.fromkeys(nodes, 0)
     parents = defaultdict(set)
@@ -254,10 +262,13 @@ async def preflight(api, data: Transfer, default_scope="", replacement=frozenset
         if user.get("username"):
             usernames[user["username"]].append(user)
     resolved, new = resolve_groups(data, groups, populations, default_scope)
-    if not replacement <= data.groups.keys():
-        raise ValueError("Replacement scope must contain only explicitly selected group records.")
-    if replacement & new.keys():
-        raise ValueError("Replacement can target only existing groups.")
+    for key in replacement:
+        if key in new:
+            raise ValueError("Replacement can target only existing groups.")
+        if key not in resolved:
+            if key not in known:
+                raise ValueError(f"Replacement target group {key!r} does not exist.")
+            resolved[key] = key
     affected = replacement | {member.group for member in data.members}
     for key in affected & resolved.keys():
         target = known[resolved[key]]
@@ -384,4 +395,23 @@ async def export_pingone(api):
         if group["id"] not in data.groups and set(await api.parents(group["id"])) & data.groups.keys():
             raise ValueError("An exported group contains an unsupported child group.")
     child_first(data.groups, data.nesting)
+    return data
+
+
+async def export_pingone_members(api):
+    data = Transfer()
+    unsupported = ("isAdmin", "isExternal", "isProvisioned", "userFilter")
+    for group in await api.groups():
+        if any(group.get(flag) for flag in unsupported):
+            continue
+        key = group["id"]
+        data.groups[key] = Group(key, group["name"], scope_of(group))
+        for user in await api.direct_members(key):
+            user_id = str(user.get("id") or "")
+            username = str(user.get("username") or "")
+            if not user_id and not username:
+                raise ValueError(
+                    f"PingOne returned a member without an ID or username for {group['name']!r}."
+                )
+            data.members.add(Membership(key, username, user_id))
     return data

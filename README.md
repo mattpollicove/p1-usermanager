@@ -2,16 +2,16 @@ This README is generated based on the initial public release of the code except 
 I went for a basic UI with nothing too flashy just to establish the project. There are a lot of places I'd like to take this, but I'm also interrested to see what other 
 people would like to do with this application. The sky's the limit to be sure!
 
-PingOne UserManager (v0.863 - Alpha)
+PingOne UserManager (v0.864 - Alpha)
 
-⚠️ **Alpha Release**: Version 0.863 includes persistent color schemes and group CSV import mapping. Please report issues or send requests—thank you!
+⚠️ **Alpha Release**: Version 0.864 adds status bar improvements and group and membership CSV transfers. Please report issues or send requests—thank you!
 
-**Version 0.863 Updates**:
-- Color scheme selection and persistence across restarts
-- Group CSV import mapping, header diagnostics, and template
-- Windows launcher and configuration layout improvements
+**Version 0.864 Updates**:
+- Resizable status bar items with hide and restore controls
+- Persistent post-connection navigation preference
+- PingOne and LDAP group and direct membership CSV import and export
 
-**Last updated:** 2026-11-29 13:59:58 EST (UTC-05:00)
+**Last updated:** 2026-12-07 20:58:33 EST (UTC-05:00)
 
 PingOne UserManager is a robust, cross-platform desktop application designed for IT administrators to manage PingOne identity environments. It simplifies complex administrative tasks like bulk user deletion, nested attribute editing, and environment synchronization through a clean, multi-threaded GUI.
 

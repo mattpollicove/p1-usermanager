@@ -8,7 +8,15 @@ import httpx
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from api.client import PingOneClient
-from api.group_transfer import apply_import, export_pingone, preflight, read_csv, write_csv
+from api.group_transfer import (
+    apply_import,
+    export_pingone,
+    export_pingone_members,
+    preflight,
+    read_csv,
+    write_csv,
+    write_members_csv,
+)
 from api.pingone_groups import PingOneGroups
 from ui.background import background
 from ui.dialogs import GroupCsvMappingDialog
@@ -39,8 +47,9 @@ def review(window, title, heading, lines, action=None):
     return dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
 
 
-def replacement_selection(window, data):
-    if not data.groups:
+def replacement_selection(window, data, available_groups=None):
+    groups = data.groups if available_groups is None else available_groups
+    if not groups:
         return frozenset()
     dialog = QtWidgets.QDialog(window)
     dialog.setWindowTitle("Optional: Replace Direct Memberships")
@@ -53,8 +62,14 @@ def replacement_selection(window, data):
     hint.setWordWrap(True)
     layout.addWidget(hint)
     groups = QtWidgets.QListWidget()
-    for key, group in sorted(data.groups.items()):
-        item = QtWidgets.QListWidgetItem(f"{group.name} [{group.scope or 'selected scope'}; {key}]")
+    for key, group in sorted(groups.items()):
+        if isinstance(group, dict):
+            name = group.get("name", key)
+            scope = (group.get("population") or {}).get("id") or "environment"
+        else:
+            name = group.name
+            scope = group.scope or "selected scope"
+        item = QtWidgets.QListWidgetItem(f"{name} [{scope}; {key}]")
         item.setData(QtCore.Qt.ItemDataRole.UserRole, key)
         item.setCheckState(QtCore.Qt.CheckState.Unchecked)
         groups.addItem(item)
@@ -541,7 +556,17 @@ def _browse_ldap_dn(parent, config, title="Select DN"):
     return None
 
 
-def ldap_mapping(window, config, importing, profiles, mapping_class):
+def ldap_mapping(
+    window,
+    config,
+    importing,
+    profiles,
+    mapping_class,
+    *,
+    group_base_default=None,
+    user_base_default=None,
+    direct_only=False,
+):
     dialog = QtWidgets.QDialog(window)
     dialog.setWindowTitle("LDAP Group Mapping")
     dialog.resize(700, 650)
@@ -552,7 +577,10 @@ def ldap_mapping(window, config, importing, profiles, mapping_class):
     schema_layout = QtWidgets.QHBoxLayout()
     schema_label = QtWidgets.QLabel("LDAP schema:")
     mode = QtWidgets.QComboBox()
-    mode.addItems([label for label, (_, attr) in profiles.items() if importing or attr != "memberOf"])
+    mode.addItems([
+        label for label, (_, attr) in profiles.items()
+        if (importing or attr != "memberOf") and (not direct_only or attr != "memberOf")
+    ])
     schema_layout.addWidget(schema_label)
     schema_layout.addWidget(mode)
     schema_layout.addStretch()
@@ -568,17 +596,31 @@ def ldap_mapping(window, config, importing, profiles, mapping_class):
     
     # Group base DN with browse button
     group_base_layout = QtWidgets.QHBoxLayout()
-    group_base = QtWidgets.QLineEdit(config.get("base_dn", ""))
+    group_base = QtWidgets.QLineEdit(group_base_default or config.get("base_dn", ""))
     group_base.setMinimumWidth(400)
     group_base_btn = QtWidgets.QPushButton("Browse...")
     group_base_btn.setMaximumWidth(100)
     group_base_layout.addWidget(group_base)
     group_base_layout.addWidget(group_base_btn)
     form.addRow("Group base DN", group_base_layout)
+
+    group_dn_preview = QtWidgets.QLabel()
+    group_dn_preview.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+    group_dn_preview.setWordWrap(True)
+
+    def update_group_dn_preview(value=None):
+        base = (value if value is not None else group_base.text()).strip()
+        group_dn_preview.setText(
+            f"cn=<GroupName>,{base}" if base else "Enter a group base DN to preview the target DN."
+        )
+
+    group_base.textChanged.connect(update_group_dn_preview)
+    update_group_dn_preview()
+    form.addRow("New group DN preview", group_dn_preview)
     
     # User base DN with browse button
     user_base_layout = QtWidgets.QHBoxLayout()
-    user_base = QtWidgets.QLineEdit(config.get("base_dn", ""))
+    user_base = QtWidgets.QLineEdit(user_base_default or config.get("base_dn", ""))
     user_base.setMinimumWidth(400)
     user_base_btn = QtWidgets.QPushButton("Browse...")
     user_base_btn.setMaximumWidth(100)
@@ -650,6 +692,474 @@ def ldap_mapping(window, config, importing, profiles, mapping_class):
                             group_filter.text(), gid.value())
     mapping.validate()
     return mapping
+
+
+def run_ldap_export(window):
+    """Export groups from a selected LDAP connection to the portable CSV format."""
+    from api import ldap_groups
+
+    title = "Export Groups from LDAP"
+    try:
+        name, connections = window._choose_ldap_connection("Select LDAP Group Directory")
+        if not name:
+            return
+        config = dict(connections[name])
+        if not confirm_ldap_transport(window, title, config):
+            return
+
+        mapping = ldap_mapping(
+            window,
+            config,
+            True,
+            ldap_groups.PROFILES,
+            ldap_groups.DirectoryMapping,
+        )
+        if mapping is None:
+            return
+
+        def load(_):
+            with ldap_groups.connect(config, allow_plaintext=True) as conn:
+                groups, users = ldap_groups.directory_entries(conn, mapping)
+                return ldap_groups.from_directory(groups, users, mapping)
+
+        data = background(window, title, load)
+        if not data.groups:
+            QtWidgets.QMessageBox.information(
+                window,
+                title,
+                f"No LDAP groups were found under {mapping.group_base}.",
+            )
+            return
+
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            window, title, "ldap_groups.csv", "CSV files (*.csv)"
+        )
+        if not path:
+            return
+        with open(path, "w", newline="", encoding="utf-8") as file:
+            write_csv(file, data)
+        QtWidgets.QMessageBox.information(
+            window,
+            title,
+            f"Exported {len(data.groups)} groups, {len(data.members)} memberships, "
+            f"and {len(data.nesting)} nesting relationships to {path}.",
+        )
+    except (ValueError, KeyError, OSError, RuntimeError, ImportError, csv.Error) as exc:
+        QtWidgets.QMessageBox.critical(window, title, str(exc))
+
+
+def confirm_ldap_transport(window, title, config):
+    from api import ldap_groups
+
+    if ldap_groups.uses_tls(config):
+        return True
+    answer = QtWidgets.QMessageBox.warning(
+        window,
+        title,
+        "This connection uses unencrypted LDAP. The bind credentials will be "
+        "sent without transport encryption. Continue?",
+        QtWidgets.QMessageBox.StandardButton.Yes
+        | QtWidgets.QMessageBox.StandardButton.No,
+        QtWidgets.QMessageBox.StandardButton.No,
+    )
+    return answer == QtWidgets.QMessageBox.StandardButton.Yes
+
+
+def run_ldap_import(window):
+    """Import typed group CSV records into a selected LDAP directory."""
+    from api import ldap_groups
+
+    title = "Import Groups to LDAP"
+    try:
+        name, connections = window._choose_ldap_connection("Select LDAP Group Directory")
+        if not name:
+            return
+        config = dict(connections[name])
+        if not confirm_ldap_transport(window, title, config):
+            return
+
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            window, title, "", "CSV files (*.csv)"
+        )
+        if not path:
+            return
+        with open(path, newline="", encoding="utf-8-sig") as file:
+            reader = csv.DictReader(file, strict=True)
+            headers = reader.fieldnames or []
+            sample_row = next(reader, None)
+
+        map_dialog = GroupCsvMappingDialog(
+            headers,
+            parent=window,
+            initial_mapping=config.get("group_csv_import_mapping", {}),
+            sample_row=sample_row,
+        )
+        map_dialog.remember_cb.setText("Remember mapping for this LDAP connection")
+        if map_dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return
+        column_mapping = map_dialog.get_mapping()
+        delimiter = ""
+        if "members" in column_mapping.values():
+            delimiter, ok = QtWidgets.QInputDialog.getText(
+                window,
+                title,
+                "Multi-value delimiter (blank for JSON; use backslash to escape the delimiter):",
+            )
+            if not ok:
+                return
+
+        if map_dialog.remember_mapping():
+            saved_config = window._read_config()
+            saved_connection = saved_config.get("ldap_connections", {}).get(name)
+            if not isinstance(saved_connection, dict):
+                raise ValueError("The selected LDAP connection is no longer available.")
+            saved_connection["group_csv_import_mapping"] = column_mapping
+            window._write_config(saved_config)
+
+        group_base_default = str(config.get("group_base_dn") or "").strip()
+        if not group_base_default:
+            group_base_default = ldap_groups.default_group_base(config.get("base_dn", ""))
+        mapping = ldap_mapping(
+            window,
+            config,
+            False,
+            ldap_groups.PROFILES,
+            ldap_groups.DirectoryMapping,
+            group_base_default=group_base_default,
+            user_base_default=str(config.get("user_base_dn") or config.get("base_dn") or ""),
+        )
+        if mapping is None:
+            return
+
+        def load(_):
+            with open(path, newline="", encoding="utf-8-sig") as file:
+                return read_csv(file, "members", delimiter, mapping=column_mapping)
+
+        data = background(window, title, load)
+        if not data.groups:
+            raise ValueError("The selected CSV contains no group records to import.")
+
+        def ldap_preview(_):
+            with ldap_groups.connect(config, allow_plaintext=True) as conn:
+                return ldap_groups.export_plan(conn, data, mapping)
+
+        writes = background(window, title, ldap_preview)
+        if not writes:
+            review(window, title, "No LDAP changes are needed.", [])
+            return
+
+        created = sum(1 for write in writes if write.create)
+        updated = len(writes) - created
+        create_noun = "group" if created == 1 else "groups"
+        update_noun = "group" if updated == 1 else "groups"
+        heading = (
+            f"LDAP target: {config.get('host')} / {mapping.group_base}\n"
+            f"{created} {create_noun} will be created and {updated} existing "
+            f"{update_noun} updated. "
+            "Existing memberships will be retained; supplied descriptions and missing "
+            "memberships will be added or updated."
+        )
+        if not review(
+            window,
+            title,
+            heading,
+            [write.describe() for write in writes],
+            "Apply LDAP changes",
+        ):
+            return
+
+        def ldap_write(progress):
+            with ldap_groups.connect(config, allow_plaintext=True) as conn:
+                current = ldap_groups.export_plan(conn, data, mapping)
+                if writes != current:
+                    raise ValueError(
+                        "LDAP changed after preview. Run the import again to review the new plan."
+                    )
+                return ldap_groups.apply_export(conn, writes, mapping, progress)
+
+        completed, error = background(window, title, ldap_write)
+        completed_writes = writes[:len(completed)]
+        created_count = sum(1 for write in completed_writes if write.create)
+        updated_count = len(completed_writes) - created_count
+        failed_count = 1 if error else 0
+        created_noun = "group" if created_count == 1 else "groups"
+        updated_noun = "group" if updated_count == 1 else "groups"
+        failed_noun = "write" if failed_count == 1 else "writes"
+        summary = (
+            f"Created {created_count} {created_noun}, updated {updated_count} "
+            f"{updated_noun}, failed {failed_count} {failed_noun}."
+        )
+        if error:
+            summary += f"\n{error}"
+        review(
+            window,
+            title,
+            summary,
+            [*(["Rerun to reread the target and skip changes that already succeeded.", ""]
+               if error else []), *completed],
+        )
+    except (ValueError, KeyError, OSError, RuntimeError, ImportError, csv.Error, UnicodeError) as exc:
+        QtWidgets.QMessageBox.critical(window, title, str(exc))
+
+
+def _read_members_csv(window, title, path, initial_mapping, remember_label):
+    with open(path, newline="", encoding="utf-8-sig") as file:
+        reader = csv.DictReader(file, strict=True)
+        headers = reader.fieldnames or []
+        sample_row = next(reader, None)
+    map_dialog = GroupCsvMappingDialog(
+        headers,
+        parent=window,
+        initial_mapping=initial_mapping,
+        sample_row=sample_row,
+        members_only=True,
+    )
+    map_dialog.remember_cb.setText(remember_label)
+    if map_dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+        return None, None, False
+    column_mapping = map_dialog.get_mapping()
+    with open(path, newline="", encoding="utf-8-sig") as file:
+        data = read_csv(file, mapping=column_mapping)
+    if data.groups or data.nesting:
+        raise ValueError("Membership import accepts membership rows only.")
+    return data, column_mapping, map_dialog.remember_mapping()
+
+
+def run_pingone_members(window, importing):
+    title = f"{'Import' if importing else 'Export'} Group Members {'to' if importing else 'from'} PingOne"
+    try:
+        env, app, secret = window.env_id.text(), window.cl_id.text(), window.cl_sec.text()
+        if not (env and app and secret):
+            raise ValueError("Select an authenticated PingOne profile first.")
+        client = PingOneClient(env, app, secret)
+
+        def ping(action):
+            async def run():
+                async with httpx.AsyncClient(timeout=30.0) as http:
+                    return await action(PingOneGroups(client, http))
+            return asyncio.run(run())
+
+        if not importing:
+            data = background(window, title, lambda _: ping(export_pingone_members))
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                window, title, "group_members.csv", "CSV files (*.csv)"
+            )
+            if not path:
+                return
+            with open(path, "w", newline="", encoding="utf-8") as file:
+                write_members_csv(file, data.members)
+            QtWidgets.QMessageBox.information(
+                window,
+                title,
+                f"Exported {len(data.members)} direct membership rows across "
+                f"{len(data.groups)} groups to {path}.",
+            )
+            return
+
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(window, title, "", "CSV files (*.csv)")
+        if not path:
+            return
+        profile_name = window.profile_list.currentText() if hasattr(window, "profile_list") else ""
+        config = window._read_config()
+        initial_mapping = config.get(profile_name, {}).get("group_members_csv_import_mapping", {})
+        data, column_mapping, remember = _read_members_csv(
+            window,
+            title,
+            path,
+            initial_mapping,
+            "Remember membership mapping for this profile",
+        )
+        if data is None:
+            return
+        if remember and profile_name:
+            config.setdefault(profile_name, {})["group_members_csv_import_mapping"] = column_mapping
+            window._write_config(config)
+
+        available = background(
+            window,
+            title,
+            lambda _: ping(lambda api: api.groups()),
+        )
+        editable_groups = {
+            group["id"]: group
+            for group in available
+            if not any(group.get(flag) for flag in (
+                "isAdmin", "isExternal", "isProvisioned", "userFilter"
+            ))
+        }
+        replacement = replacement_selection(window, data, editable_groups)
+        if replacement is None:
+            return
+
+        plan = background(
+            window,
+            title,
+            lambda _: ping(lambda api: preflight(api, data, replacement=replacement)),
+        )
+        operations = list(plan.operations())
+        preview = [plan.describe(item) for item in operations]
+        if not operations:
+            review(window, title, f"No changes needed in PingOne environment {env}.", [])
+            return
+        heading = (
+            f"Target PingOne environment: {env}\n"
+            f"{len(plan.remove)} direct memberships will be removed. "
+            "Groups are referenced by their PingOne IDs. The preview makes no changes."
+        )
+        if not review(
+            window,
+            title,
+            heading,
+            preview,
+            "Apply including removals" if plan.remove else "Apply changes",
+        ):
+            return
+
+        async def write(api, progress):
+            current = await preflight(api, data, replacement=replacement)
+            if current != plan:
+                raise ValueError("Target changed after preview. Run the import again to review the new plan.")
+            return await apply_import(api, current, progress)
+
+        completed, error = background(
+            window,
+            title,
+            lambda progress: ping(lambda api: write(api, progress)),
+        )
+        review(
+            window,
+            title,
+            error or f"Verified {len(completed)} membership changes.",
+            [*(["Rerun to reread the target and skip changes that already succeeded.", ""]
+               if error else []), *completed],
+        )
+    except (ValueError, KeyError, OSError, RuntimeError, ImportError, csv.Error, UnicodeError) as exc:
+        QtWidgets.QMessageBox.critical(window, title, str(exc))
+
+
+def run_ldap_members(window, importing):
+    from api import ldap_groups
+
+    title = f"{'Import' if importing else 'Export'} Group Members {'to' if importing else 'from'} LDAP"
+    try:
+        name, connections = window._choose_ldap_connection("Select LDAP Group Directory")
+        if not name:
+            return
+        config = dict(connections[name])
+        if not confirm_ldap_transport(window, title, config):
+            return
+
+        mapping = ldap_mapping(
+            window,
+            config,
+            importing,
+            ldap_groups.PROFILES,
+            ldap_groups.DirectoryMapping,
+            direct_only=True,
+        )
+        if mapping is None:
+            return
+
+        if not importing:
+            def load(_):
+                with ldap_groups.connect(config, allow_plaintext=True) as conn:
+                    groups, users = ldap_groups.directory_entries(conn, mapping, exporting=True)
+                    return ldap_groups.members_from_directory(groups, users, mapping)
+
+            data = background(window, title, load)
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                window, title, "ldap_group_members.csv", "CSV files (*.csv)"
+            )
+            if not path:
+                return
+            with open(path, "w", newline="", encoding="utf-8") as file:
+                write_members_csv(file, data.members)
+            QtWidgets.QMessageBox.information(
+                window,
+                title,
+                f"Exported {len(data.members)} direct user membership rows across "
+                f"{len(data.groups)} groups to {path}.",
+            )
+            return
+
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(window, title, "", "CSV files (*.csv)")
+        if not path:
+            return
+        data, column_mapping, remember = _read_members_csv(
+            window,
+            title,
+            path,
+            config.get("group_members_csv_import_mapping", {}),
+            "Remember membership mapping for this connection",
+        )
+        if data is None:
+            return
+        if remember:
+            saved_config = window._read_config()
+            saved_connection = saved_config.get("ldap_connections", {}).get(name)
+            if not isinstance(saved_connection, dict):
+                raise ValueError("The selected LDAP connection is no longer available.")
+            saved_connection["group_members_csv_import_mapping"] = column_mapping
+            window._write_config(saved_config)
+
+        def available_groups(_):
+            with ldap_groups.connect(config, allow_plaintext=True) as conn:
+                groups, _ = ldap_groups.directory_entries(conn, mapping, exporting=True)
+                return {
+                    entry["dn"]: ldap_groups.Group(
+                        entry["dn"],
+                        ldap_groups.single(entry, "cn", required=True),
+                    )
+                    for entry in groups
+                }
+
+        targets = background(window, title, available_groups)
+        replacement = replacement_selection(window, data, targets)
+        if replacement is None:
+            return
+
+        def preview(_):
+            with ldap_groups.connect(config, allow_plaintext=True) as conn:
+                return ldap_groups.membership_import_plan(conn, data, mapping, replacement)
+
+        writes = background(window, title, preview)
+        heading = (
+            f"LDAP target: {config.get('host')} / {mapping.group_base}\n"
+            "Only direct user memberships are imported. "
+            "Selected groups use the CSV as their complete direct-user list; "
+            "nested groups and unresolved values are preserved."
+        )
+        if not writes:
+            review(window, title, f"No LDAP membership changes are needed.\n{heading}", [])
+            return
+        if not review(
+            window,
+            title,
+            heading,
+            [write.describe() for write in writes],
+            "Apply membership changes",
+        ):
+            return
+
+        def apply(progress):
+            with ldap_groups.connect(config, allow_plaintext=True) as conn:
+                current = ldap_groups.membership_import_plan(conn, data, mapping, replacement)
+                if writes != current:
+                    raise ValueError(
+                        "LDAP changed after preview. Run the import again to review the new plan."
+                    )
+                return ldap_groups.apply_membership_import(conn, writes, mapping, progress)
+
+        completed, error = background(window, title, apply)
+        review(
+            window,
+            title,
+            error or f"Verified membership updates in {len(completed)} groups.",
+            [*(["Rerun to reread the target and skip changes that already succeeded.", ""]
+               if error else []), *completed],
+        )
+    except (ValueError, KeyError, OSError, RuntimeError, ImportError, csv.Error, UnicodeError) as exc:
+        QtWidgets.QMessageBox.critical(window, title, str(exc))
 
 
 def run_transfer(window, importing, source):

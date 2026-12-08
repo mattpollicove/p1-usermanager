@@ -3305,13 +3305,22 @@ class DatabaseMappingDialog(QtWidgets.QDialog):
 
 
 class GroupCsvMappingDialog(DatabaseMappingDialog):
-    """Mapping dialog for typed PingOne group CSV imports."""
+    """Mapping dialog for typed PingOne group or membership CSV imports."""
 
-    def __init__(self, source_headers, parent=None, initial_mapping=None, sample_row=None):
+    def __init__(
+        self,
+        source_headers,
+        parent=None,
+        initial_mapping=None,
+        sample_row=None,
+        members_only=False,
+    ):
         group_fields = [
             "record_type", "group_key", "name", "scope", "description", "external_id",
             "child_key", "parent_key", "username", "user_id", "members",
         ]
+        if members_only:
+            group_fields = ["record_type", "group_key", "username", "user_id"]
         super().__init__(
             source_headers,
             group_fields,
@@ -3320,12 +3329,15 @@ class GroupCsvMappingDialog(DatabaseMappingDialog):
             initial_mapping=initial_mapping,
             parent=parent,
         )
-        self.setWindowTitle("Group CSV Mapping")
+        self.setWindowTitle("Group Membership CSV Mapping" if members_only else "Group CSV Mapping")
         for index in range(self.layout().count()):
             item = self.layout().itemAt(index)
             label = item.widget() if item else None
             if isinstance(label, QtWidgets.QLabel):
-                label.setText("CSV column -> Group import field")
+                label.setText(
+                    "CSV column -> Membership import field"
+                    if members_only else "CSV column -> Group import field"
+                )
                 break
         self.remember_cb.setText("Remember mapping for this profile")
 

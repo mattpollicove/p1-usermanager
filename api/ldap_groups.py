@@ -6,7 +6,17 @@ from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from ldap3 import ALL, BASE, MODIFY_ADD, SUBTREE, Connection, Server, Tls
+from ldap3 import (
+    ALL,
+    BASE,
+    MODIFY_ADD,
+    MODIFY_DELETE,
+    MODIFY_REPLACE,
+    SUBTREE,
+    Connection,
+    Server,
+    Tls,
+)
 from ldap3.core.exceptions import LDAPException
 from ldap3.utils.conv import escape_filter_chars
 from ldap3.utils.dn import escape_rdn, parse_dn
@@ -68,6 +78,22 @@ def dn_key(dn):
     return tuple(rdns)
 
 
+def default_group_base(base_dn):
+    """Build the default group container from a profile's domain components."""
+    try:
+        parts = parse_dn(base_dn)
+    except LDAPException as exc:
+        raise ValueError(f"Invalid LDAP base DN: {base_dn!r}.") from exc
+    domain_components = [
+        f"dc={escape_rdn(value)}"
+        for attribute, value, _ in parts
+        if attribute.lower() == "dc"
+    ]
+    if not domain_components:
+        raise ValueError("The LDAP profile base DN has no domain components to use for a group DN.")
+    return "ou=Groups," + ",".join(domain_components)
+
+
 def values(entry, attr):
     attrs = entry["attributes"]
     if any(key.lower().startswith(attr.lower() + ";range=") for key in attrs):
@@ -94,14 +120,17 @@ def member_key(value):
 
 
 @contextmanager
-def connect(config):
+def connect(config, *, allow_plaintext=False):
+    """Open an LDAP group connection; plaintext requires an explicit caller opt-in."""
     from pathlib import Path
     
     host, use_ssl, uri_port = _normalize_host_and_ssl(config.get("host", ""), config.get("use_ssl", False))
     start_tls = bool(config.get("start_tls")) and not use_ssl
     bind_dn, password = config.get("bind_dn", ""), config.get("password", "")
-    if not host or not bind_dn or not password or not (use_ssl or start_tls):
-        raise ValueError("Group migration requires a saved bind account and LDAPS or StartTLS.")
+    if not host or not bind_dn or not password:
+        raise ValueError("Group migration requires a host and saved bind account.")
+    if not allow_plaintext and not (use_ssl or start_tls):
+        raise ValueError("Group migration requires LDAPS or StartTLS.")
     timeout = int(config.get("timeout") or 30)
     port = uri_port or int(config.get("port") or (636 if use_ssl else 389))
     
@@ -115,7 +144,6 @@ def connect(config):
     if cert_pem:
         # Use certificate loaded from secure storage
         import tempfile
-        import ssl
         
         # Create a temporary file with the certificate for ldap3
         with tempfile.NamedTemporaryFile(mode='w', suffix='.pem', delete=False) as f:
@@ -149,6 +177,14 @@ def connect(config):
             conn.unbind()
 
 
+def uses_tls(config):
+    """Return whether the configured LDAP endpoint uses LDAPS or StartTLS."""
+    _, use_ssl, _ = _normalize_host_and_ssl(
+        config.get("host", ""), config.get("use_ssl", False)
+    )
+    return bool(use_ssl or (config.get("start_tls") and not use_ssl))
+
+
 def search(conn, base, query, attributes, scope=SUBTREE):
     cookie, seen, entries = None, set(), []
     while True:
@@ -171,13 +207,12 @@ def directory_entries(conn, mapping, exporting=False):
     group_filter = f"(objectClass={mapping.group_class})"
     if mapping.group_filter:
         group_filter = f"(&{group_filter}{mapping.group_filter})"
-    group_attrs = ["cn", mapping.membership]
+    group_attrs = ["cn", mapping.membership, "description"]
     user_attrs = [mapping.username]
     if mapping.membership == "uniqueMember":
         group_attrs.append("uniqueIdentifier")
         user_attrs.append("uniqueIdentifier")
     if not exporting:
-        group_attrs.append("description")
         if mapping.membership == "memberOf":
             user_attrs.append("memberOf")
     elif mapping.membership == "memberUid":
@@ -252,6 +287,57 @@ def from_directory(groups, users, mapping):
     return data
 
 
+def members_from_directory(groups, users, mapping):
+    if mapping.membership == "memberOf":
+        raise ValueError("memberOf is read-only and cannot be exported as a direct membership list.")
+    data = Transfer()
+    groups_by_dn = unique_index(groups, lambda entry: dn_key(entry["dn"]))
+    users_by_dn = unique_index(users, lambda entry: dn_key(entry["dn"]))
+    users_by_name = defaultdict(list)
+    for user in users:
+        username = single(user, mapping.username)
+        if username:
+            users_by_name[username].append(user)
+
+    for group in groups:
+        group_dn = group["dn"]
+        group_key = dn_key(group_dn)
+        data.groups[group_dn] = Group(
+            group_dn, single(group, "cn", required=True)
+        )
+        for raw in values(group, mapping.membership):
+            value = str(raw)
+            if mapping.membership == "memberUid":
+                matches = users_by_name.get(value, [])
+                if len(matches) != 1:
+                    raise ValueError(f"Group {group_dn} has an unresolved LDAP member {value!r}.")
+                user = matches[0]
+            else:
+                try:
+                    member_dn_key, identifier = (
+                        member_key(value)
+                        if mapping.membership == "uniqueMember"
+                        else (dn_key(value), "")
+                    )
+                except ValueError as exc:
+                    raise ValueError(f"Group {group_dn} has an invalid LDAP member {value!r}.") from exc
+                if member_dn_key in groups_by_dn:
+                    continue
+                user = users_by_dn.get(member_dn_key)
+                if user is None:
+                    raise ValueError(f"Group {group_dn} has an unresolved LDAP member {value!r}.")
+                if identifier and identifier not in {
+                    str(item).upper() for item in values(user, "uniqueIdentifier")
+                }:
+                    raise ValueError(f"Cannot verify the LDAP uniqueMember identifier for {value!r}.")
+
+            username = single(user, mapping.username, required=True)
+            if len(users_by_name[username]) != 1:
+                raise ValueError(f"LDAP username {username!r} is ambiguous.")
+            data.members.add(Membership(group_dn, username))
+    return data
+
+
 @dataclass(frozen=True)
 class LDAPWrite:
     dn: str
@@ -260,13 +346,25 @@ class LDAPWrite:
     attributes: dict
 
     def label(self):
-        return f"{'Create group' if self.create else 'Add memberships'}: {self.dn}"
+        if self.create:
+            action = "Create group"
+        elif self.attributes and self.members:
+            action = "Update group and add memberships"
+        elif self.attributes:
+            action = "Update group attributes"
+        else:
+            action = "Add memberships"
+        return f"{action}: {self.dn}"
 
     def describe(self):
         heading = self.label()
         if "gidNumber" in self.attributes:
             heading += f" [gidNumber: {self.attributes['gidNumber']}]"
-        return "\n".join([heading, *(f"  {member}" for member in self.members)])
+        details = []
+        if self.attributes.get("description"):
+            details.append(f"  description: {self.attributes['description']}")
+        details.extend(f"  {member}" for member in self.members)
+        return "\n".join([heading, *details])
 
 
 def export_plan(conn, data, mapping):
@@ -274,6 +372,16 @@ def export_plan(conn, data, mapping):
         raise ValueError("memberOf is read-only.")
     if mapping.membership == "memberUid" and data.nesting:
         raise ValueError("posixGroup/memberUid cannot represent nested groups. No writes were made.")
+    group_keys = set(data.groups)
+    if any(member.group not in group_keys for member in data.members):
+        raise ValueError("A membership row references a group missing from the import file.")
+    if any(child not in group_keys or parent not in group_keys for child, parent in data.nesting):
+        raise ValueError("A nesting row references a group missing from the import file.")
+    if any(not member.username for member in data.members):
+        raise ValueError(
+            "LDAP memberships require a username that matches the selected LDAP username attribute; "
+            "a user_id alone cannot be resolved."
+        )
     existing, users = directory_entries(conn, mapping, exporting=True)
     names = unique_index(existing, lambda entry: single(entry, "cn", required=True).casefold())
     wanted_names = set()
@@ -317,8 +425,12 @@ def export_plan(conn, data, mapping):
                     current.add((dn, ""))
         added = tuple(sorted(value for value in required[key] if key_for(value) not in current))
         if old:
-            if added:
-                operations.append(LDAPWrite(dns[key], False, added, {}))
+            attributes = {}
+            old_description = values(old, "description")
+            if group.description and old_description != [group.description]:
+                attributes["description"] = group.description
+            if added or attributes:
+                operations.append(LDAPWrite(dns[key], False, added, attributes))
             continue
         attrs = {"objectClass": ["top", mapping.group_class], "cn": group.name}
         if group.description:
@@ -355,14 +467,192 @@ def apply_export(conn, operations, mapping, progress):
             if write.create:
                 ok = conn.add(write.dn, attributes=write.attributes)
             else:
-                ok = conn.modify(write.dn, {mapping.membership: [(MODIFY_ADD, list(write.members))]})
+                changes = {}
+                if write.members:
+                    changes[mapping.membership] = [(MODIFY_ADD, list(write.members))]
+                changes.update({
+                    attribute: [(MODIFY_REPLACE, [value])]
+                    for attribute, value in write.attributes.items()
+                })
+                ok = conn.modify(write.dn, changes)
             if not ok:
                 raise ValueError(str(conn.result))
-            read_back = search(conn, write.dn, "(objectClass=*)", [mapping.membership], BASE)
-            if len(read_back) != 1 or not {key_for(value) for value in write.members} <= {
+            verify_attributes = {
+                attribute: value
+                for attribute, value in write.attributes.items()
+                if attribute.lower() == "description"
+            }
+            read_back = search(
+                conn,
+                write.dn,
+                "(objectClass=*)",
+                [mapping.membership, *verify_attributes],
+                BASE,
+            )
+            if len(read_back) != 1:
+                raise ValueError("Write succeeded but LDAP read-back did not find the group.")
+            if not {key_for(value) for value in write.members} <= {
                 key_for(str(value)) for value in values(read_back[0], mapping.membership)
             }:
                 raise ValueError("Write succeeded but LDAP read-back did not confirm the changes.")
+            if any(values(read_back[0], attribute) != [value]
+                   for attribute, value in verify_attributes.items()):
+                raise ValueError("Write succeeded but LDAP read-back did not confirm the description.")
+        except (ValueError, LDAPException) as exc:
+            return completed, f"{label}\n{exc}\n{len(operations) - index - 1} writes not attempted."
+        completed.append(label)
+    progress(len(operations), len(operations), "Verified")
+    return completed, ""
+
+
+@dataclass(frozen=True)
+class LDAPMembershipWrite:
+    dn: str
+    group_name: str
+    add: tuple[str, ...]
+    remove: tuple[str, ...]
+    preserve: tuple[str, ...]
+
+    def label(self):
+        return f"Update memberships: {self.group_name} [{self.dn}]"
+
+    def describe(self):
+        lines = [self.label()]
+        lines.extend(f"  Add: {value}" for value in self.add)
+        lines.extend(f"  Remove: {value}" for value in self.remove)
+        if self.preserve:
+            lines.append(f"  Preserve {len(self.preserve)} other membership value(s)")
+        return "\n".join(lines)
+
+
+def membership_import_plan(conn, data, mapping, replacement_groups=frozenset()):
+    if mapping.membership == "memberOf":
+        raise ValueError("memberOf is read-only.")
+    if data.groups or data.nesting:
+        raise ValueError("Member import accepts membership rows only.")
+    if any(not member.username for member in data.members):
+        raise ValueError("LDAP membership import requires usernames, not user_id-only rows.")
+
+    groups, users = directory_entries(conn, mapping, exporting=True)
+    groups_by_dn = unique_index(groups, lambda entry: dn_key(entry["dn"]))
+    users_by_dn = unique_index(users, lambda entry: dn_key(entry["dn"]))
+    users_by_name = defaultdict(list)
+    for entry in users:
+        username = single(entry, mapping.username)
+        if username:
+            users_by_name[username].append(entry)
+
+    desired = defaultdict(dict)
+    for member in data.members:
+        try:
+            group_key = dn_key(member.group)
+        except ValueError as exc:
+            raise ValueError(f"Membership group_key must be an LDAP group DN: {member.group!r}.") from exc
+        group = groups_by_dn.get(group_key)
+        if group is None:
+            raise ValueError(f"LDAP group DN {member.group!r} was not found under {mapping.group_base}.")
+        matches = users_by_name[member.username]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one LDAP entry for username {member.username!r}.")
+        user = matches[0]
+        identity = member.username if mapping.membership == "memberUid" else dn_key(user["dn"])
+        value = member.username if mapping.membership == "memberUid" else user["dn"]
+        desired[group_key][identity] = value
+
+    replacement_keys = set()
+    for dn in replacement_groups:
+        try:
+            key = dn_key(dn)
+        except ValueError as exc:
+            raise ValueError(f"Replacement target must be an LDAP group DN: {dn!r}.") from exc
+        if key not in groups_by_dn:
+            raise ValueError(f"Replacement target group {dn!r} was not found under {mapping.group_base}.")
+        replacement_keys.add(key)
+
+    affected = set(desired) | replacement_keys
+    operations = []
+    for group_key in sorted(affected):
+        group = groups_by_dn[group_key]
+        current_values = sorted(str(value) for value in values(group, mapping.membership))
+        current_users = defaultdict(list)
+        for value in current_values:
+            if mapping.membership == "memberUid":
+                matches = users_by_name.get(value, [])
+                if len(matches) == 1:
+                    current_users[value].append(value)
+                continue
+            try:
+                member_dn_key, identifier = (
+                    member_key(value)
+                    if mapping.membership == "uniqueMember"
+                    else (dn_key(value), "")
+                )
+                user = users_by_dn.get(member_dn_key)
+            except ValueError:
+                continue
+            if user is None:
+                continue
+            if identifier and identifier not in {
+                str(item).upper() for item in values(user, "uniqueIdentifier")
+            }:
+                continue
+            current_users[dn_key(user["dn"])].append(value)
+
+        wanted = desired.get(group_key, {})
+        add = tuple(sorted(value for identity, value in wanted.items()
+                           if identity not in current_users))
+        remove = tuple(sorted(
+            value
+            for identity, existing_values in current_users.items()
+            if group_key in replacement_keys and identity not in wanted
+            for value in existing_values
+        ))
+        removed = set(remove)
+        preserve = tuple(value for value in current_values if value not in removed)
+        if (group_key in replacement_keys and not preserve and not add
+                and mapping.group_class.lower() in {"groupofnames", "groupofuniquenames"}):
+            raise ValueError(
+                f"Replacing memberships would leave {group['dn']} without a required member."
+            )
+        if add or remove:
+            operations.append(LDAPMembershipWrite(
+                group["dn"],
+                single(group, "cn", required=True),
+                add,
+                remove,
+                preserve,
+            ))
+    return operations
+
+
+def apply_membership_import(conn, operations, mapping, progress):
+    completed = []
+    key_for = {
+        "member": dn_key,
+        "uniqueMember": member_key,
+        "memberUid": str,
+    }[mapping.membership]
+    for index, write in enumerate(operations):
+        label = write.label()
+        progress(index, len(operations), label)
+        try:
+            changes = []
+            if write.add:
+                changes.append((MODIFY_ADD, list(write.add)))
+            if write.remove:
+                changes.append((MODIFY_DELETE, list(write.remove)))
+            if not conn.modify(write.dn, {mapping.membership: changes}):
+                raise ValueError(str(conn.result))
+            read_back = search(conn, write.dn, "(objectClass=*)", [mapping.membership], BASE)
+            if len(read_back) != 1:
+                raise ValueError("LDAP read-back did not find the group.")
+            actual = {key_for(str(value)) for value in values(read_back[0], mapping.membership)}
+            expected_add = {key_for(value) for value in write.add}
+            expected_remove = {key_for(value) for value in write.remove}
+            expected_preserve = {key_for(value) for value in write.preserve}
+            if (not expected_add <= actual or expected_remove & actual
+                    or not expected_preserve <= actual):
+                raise ValueError("LDAP read-back did not confirm the requested membership changes.")
         except (ValueError, LDAPException) as exc:
             return completed, f"{label}\n{exc}\n{len(operations) - index - 1} writes not attempted."
         completed.append(label)

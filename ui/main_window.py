@@ -16,6 +16,7 @@ import os
 import tempfile
 import subprocess
 import time
+import math
 
 # If this file is executed directly (e.g. via the editor), ensure the
 # project root is on `sys.path` so local packages like `api` and `workers`
@@ -200,6 +201,8 @@ Database Import/Export:
 Status Bar:
 - Shows live API call summaries when "Show API calls in status bar" is enabled.
 - Displays connection status and recent operation results.
+- Right-click a status bar item to hide it; restore hidden items in Preferences → Actions.
+- Hidden status bar items persist across application restarts, and at least one item remains visible.
 - API call logging can be toggled from the Preferences dialog.
 - Use Logs -> Show Log Files to open log viewers with in-window controls.
 
@@ -209,6 +212,8 @@ Preferences:
 - Color scheme: Choose Light, Dark, Solarized Light/Dark, Dracula, Nord, or Classic Blue (white on blue).
 - Cmd/Ctrl+D: Toggle between Light and Dark themes.
 - Auto-connect: Automatically connect to the last working profile on startup.
+- After a successful credential test, choose whether to ask, switch to User Management, or stay on the current tab.
+- The credential-test prompt can remember your Yes/No choice; Preferences can change or reset it to Ask every time.
 - Color scheme changes are saved immediately, even if Preferences is cancelled, and restored on startup.
 
 See the User Management help for information about working with users.
@@ -294,7 +299,7 @@ The Groups tab provides a unified interface for managing group memberships and s
 between PingOne and external directories (CSV or LDAP).
 
 Importing Groups:
-- Import from CSV: Load group definitions and direct user memberships from a CSV file.
+- Upload Groups (Import from CSV): Load group definitions and direct user memberships from a CSV file.
   • Download CSV Template saves the standard headers; add your own data rows.
   • Map source columns to group fields, including record_type, in the mapping dialog.
     Source headers must be nonempty and unique; each mapped target must be unique.
@@ -311,8 +316,19 @@ Importing Groups:
   • Optionally replace existing direct memberships in PingOne groups.
   • Requires an LDAP directory configured in Manage LDAP Connections.
 
+- Import Groups to LDAP: Upload a typed group CSV to a selected LDAP directory.
+  • Review the target group base DN and preview the constructed group DNs before applying.
+  • Existing memberships are retained; missing memberships are added and supplied descriptions are updated.
+  • Plain LDAP requires confirmation because bind credentials are not transport-encrypted.
+
+- Import Members to PingOne / LDAP: Load a membership-only CSV with typed membership rows.
+  • Map record_type, group_key, username, and/or user_id columns before preflight.
+  • Groups must already exist in the target; PingOne group IDs and LDAP group DNs are used as keys.
+  • Imports are additive by default. Select individual existing groups to replace their direct user memberships.
+  • LDAP replacement preserves nested-group and unresolved membership values.
+
 Exporting Groups:
-- Export to CSV: Save all PingOne groups and their direct memberships to a CSV file.
+- Download Groups (Export from PingOne): Save all PingOne groups and their direct memberships to a CSV file.
   • Useful for backup, audit, or preparing data for other systems.
   
 - Export to LDAP: Synchronize PingOne groups and memberships back to an LDAP directory.
@@ -320,13 +336,42 @@ Exporting Groups:
   • Explicit nesting is supported; inherited memberships are not written as direct memberships.
   • Requires an LDAP directory configured in Manage LDAP Connections.
 
+- Export Groups from LDAP: Save groups and memberships from a selected LDAP directory to CSV.
+  • Uses the saved LDAP connection settings and selected search bases/filters.
+  • Plain LDAP requires confirmation because bind credentials are not transport-encrypted.
+
+- Export Members from PingOne / LDAP: Download only direct user-membership rows to CSV.
+  • PingOne rows contain the group ID and user ID; LDAP rows contain the group DN and username.
+  • LDAP nested-group links are excluded; only direct user memberships are exported.
+
 Requirements:
-- You must be connected to a PingOne environment (see Configuration tab).
+- PingOne operations require a connected PingOne environment (see Configuration tab).
 - For LDAP operations, an LDAP directory must be configured via Manage LDAP Connections.
-- Group import/export buttons require profile credentials. The CSV template can be saved without them.
+- LDAP-to-file export and CSV-to-LDAP import do not require PingOne profile credentials.
+  The CSV template can be saved without them.
 
 For detailed information about group management workflows, see the Configuration and User Management help.
 """
+
+
+class StatusBarLabel(QtWidgets.QLabel):
+    """A status-bar label that always shows a value or a placeholder."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(self._display_text(text), parent)
+        self.setMinimumWidth(48)
+        self.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding,
+            QtWidgets.QSizePolicy.Policy.Preferred,
+        )
+
+    @staticmethod
+    def _display_text(text):
+        value = "" if text is None else str(text).strip()
+        return value or "--"
+
+    def setText(self, text):
+        super().setText(self._display_text(text))
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -1044,6 +1089,21 @@ class MainWindow(QtWidgets.QMainWindow):
             show_api_status_cb = QtWidgets.QCheckBox("Show Live API Calls In Status Bar")
             show_api_status_cb.setChecked(self.show_api_calls_cb.isChecked() if hasattr(self, 'show_api_calls_cb') else False)
 
+            connection_navigation_combo = QtWidgets.QComboBox()
+            connection_navigation_combo.setObjectName("connection_test_navigation_preference")
+            connection_navigation_combo.addItem("Ask every time", "ask")
+            connection_navigation_combo.addItem(
+                "Always switch to User Management", "always"
+            )
+            connection_navigation_combo.addItem(
+                "Never switch automatically", "never"
+            )
+            connection_navigation_combo.setCurrentIndex(
+                connection_navigation_combo.findData(
+                    self._get_connection_test_navigation_preference()
+                )
+            )
+
             api_log_cb = QtWidgets.QCheckBox("Log All API Activity")
             api_log_cb.setChecked(self.enable_api_logging_action.isChecked())
 
@@ -1069,22 +1129,40 @@ class MainWindow(QtWidgets.QMainWindow):
             form.addRow(prompt_delete_cb)
             form.addRow(hide_links_cb)
             form.addRow(show_api_status_cb)
+            form.addRow(
+                "After a successful credential test:",
+                connection_navigation_combo,
+            )
             form.addRow(api_log_cb)
             form.addRow(cred_log_cb)
             form.addRow("Validation:", validation_combo)
             lay.addWidget(form_box)
 
             tools_box = QtWidgets.QGroupBox("Actions")
-            tools_lay = QtWidgets.QHBoxLayout(tools_box)
+            tools_lay = QtWidgets.QVBoxLayout(tools_box)
             open_logs_btn = QtWidgets.QPushButton("Open Log Files")
             open_logs_btn.clicked.connect(self.show_log_files)
             open_capture_btn = QtWidgets.QPushButton("Open API Capture")
             open_capture_btn.clicked.connect(self.show_api_capture_dialog)
             revert_columns_btn = QtWidgets.QPushButton("Revert Columns")
             revert_columns_btn.clicked.connect(self.revert_to_default_columns)
-            tools_lay.addWidget(open_logs_btn)
-            tools_lay.addWidget(open_capture_btn)
-            tools_lay.addWidget(revert_columns_btn)
+            tools_buttons_lay = QtWidgets.QHBoxLayout()
+            tools_buttons_lay.addWidget(open_logs_btn)
+            tools_buttons_lay.addWidget(open_capture_btn)
+            tools_buttons_lay.addWidget(revert_columns_btn)
+            tools_lay.addLayout(tools_buttons_lay)
+
+            restore_status_bar_btn = QtWidgets.QPushButton(
+                "Reveal All Hidden Status Bar Items"
+            )
+            restore_status_bar_btn.setToolTip(
+                "Show every status bar item hidden from its right-click menu"
+            )
+            restore_status_bar_btn.setEnabled(bool(self.hidden_status_bar_item_keys))
+            restore_status_bar_btn.clicked.connect(
+                lambda checked=False: self._restore_all_status_bar_items()
+            )
+            tools_lay.addWidget(restore_status_bar_btn)
             lay.addWidget(tools_box)
 
             btns = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
@@ -1117,6 +1195,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.hide_raw_http_columns_cb.setChecked(hide_links_cb.isChecked())
             if hasattr(self, 'show_api_calls_cb'):
                 self.show_api_calls_cb.setChecked(show_api_status_cb.isChecked())
+
+            self._save_connection_test_navigation_preference(
+                connection_navigation_combo.currentData()
+            )
 
             self.enable_api_logging_action.setChecked(api_log_cb.isChecked())
             self.toggle_api_logging()
@@ -1277,6 +1359,16 @@ class MainWindow(QtWidgets.QMainWindow):
         reconcile_action = groups_menu.addAction("Reconcile Group Membership...")
         reconcile_action.triggered.connect(self.reconcile_group_membership)
 
+        member_menu = groups_menu.addMenu("Group Member CSV Transfers")
+        for importing in (True, False):
+            for source in ("PingOne", "LDAP"):
+                direction = "Import to" if importing else "Export from"
+                action = member_menu.addAction(f"{direction} {source}...")
+                action.triggered.connect(
+                    lambda checked=False, importing=importing, source=source:
+                    self._open_group_member_transfer(importing, source)
+                )
+
         logs_menu = menubar.addMenu("Logs")
         self.logs_show_action = logs_menu.addAction("Show Log Files...")
         self.logs_show_action.triggered.connect(self.show_log_files)
@@ -1419,7 +1511,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.show_api_calls_cb.stateChanged.connect(self.on_show_api_calls_toggled)
         # Checkbox removed from UI - configured in Settings dialog
         
-        self.lbl_stats = QtWidgets.QLabel("Users: -- | Populations: --")
+        self.lbl_stats = StatusBarLabel("Users: -- | Populations: --")
         self.lbl_stats.setToolTip("Current Counts: Total number of users and populations loaded in the current environment")
         env_lay.addWidget(prof_group); env_lay.addWidget(cred_group); env_lay.addWidget(self.lbl_stats); env_lay.addStretch()
 
@@ -1528,20 +1620,20 @@ class MainWindow(QtWidgets.QMainWindow):
         user_lay.addWidget(self.u_table)
         # Add a persistent status bar so messages are visible across tabs
         self.status_label = QtWidgets.QLabel("Ready")
-        self.api_calls_label = QtWidgets.QLabel("")
+        self.api_calls_label = StatusBarLabel()
         self.api_calls_label.setToolTip("Live API activity: Shows real-time API calls as they are made to PingOne")
         
         # Version label for status bar
-        self.version_label = QtWidgets.QLabel(get_version_string())
+        self.version_label = StatusBarLabel(get_version_string())
         self.version_label.setToolTip("Application Version: Track build/release versions")
         
-        self.profile_name_label = QtWidgets.QLabel("")
+        self.profile_name_label = StatusBarLabel()
         self.profile_name_label.setToolTip("Current Profile: The active configuration profile with environment and credentials")
         
-        self.last_source_label = QtWidgets.QLabel("Last source: none")
+        self.last_source_label = StatusBarLabel("Last source: --")
         self.last_source_label.setToolTip("Last Data Source: The most recent import or export source (CSV, LDIF, Database, or LDAP)")
         
-        self.processing_label = QtWidgets.QLabel("")  # For import/export/processing messages
+        self.processing_label = StatusBarLabel()  # For import/export/processing messages
         self.processing_label.setToolTip(
             "Operation Status: Current import/export/processing activity\n\n"
             "When you see 'X concurrent':\n"
@@ -1550,7 +1642,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "• Used automatically when importing/deleting/updating >50-100 users"
         )
         
-        self.last_tps_label = QtWidgets.QLabel("")
+        self.last_tps_label = StatusBarLabel()
         self.last_tps_label.setToolTip(
             "Transactions Per Second (TPS): Performance metric for the last bulk operation\n\n"
             "Shows how many API transactions were completed per second\n"
@@ -1560,65 +1652,48 @@ class MainWindow(QtWidgets.QMainWindow):
         self.last_tps_stats = None  # Store last TPS stats for status bar
         user_lay.addWidget(self.status_label)
         user_lay.addWidget(self.api_calls_label)
-        sb = QtWidgets.QStatusBar()
-        self.setStatusBar(sb)
-        # Mirror initial status and add permanent widgets to status bar
-        try:
-            # Don't use showMessage() - it appears at the start. Use processing_label instead.
-            
-            # Add version label first (rightmost)
-            self.statusBar().addPermanentWidget(self.version_label)
-            
-            # Divider 0
-            divider0 = QtWidgets.QFrame()
-            divider0.setFrameShape(QtWidgets.QFrame.VLine)
-            divider0.setFrameShadow(QtWidgets.QFrame.Sunken)
-            self.statusBar().addPermanentWidget(divider0)
-            
-            # Add permanent widgets with dividers
-            self.statusBar().addPermanentWidget(self.profile_name_label)
-            
-            # Divider 1
-            divider1 = QtWidgets.QFrame()
-            divider1.setFrameShape(QtWidgets.QFrame.VLine)
-            divider1.setFrameShadow(QtWidgets.QFrame.Sunken)
-            self.statusBar().addPermanentWidget(divider1)
-            
-            self.statusBar().addPermanentWidget(self.last_source_label)
-            
-            # Divider 2
-            divider2 = QtWidgets.QFrame()
-            divider2.setFrameShape(QtWidgets.QFrame.VLine)
-            divider2.setFrameShadow(QtWidgets.QFrame.Sunken)
-            self.statusBar().addPermanentWidget(divider2)
-            
-            self.statusBar().addPermanentWidget(self.processing_label)
-            
-            # Divider 3
-            divider3 = QtWidgets.QFrame()
-            divider3.setFrameShape(QtWidgets.QFrame.VLine)
-            divider3.setFrameShadow(QtWidgets.QFrame.Sunken)
-            self.statusBar().addPermanentWidget(divider3)
-            
-            self.statusBar().addPermanentWidget(self.lbl_stats)
-            
-            # Divider 4
-            divider4 = QtWidgets.QFrame()
-            divider4.setFrameShape(QtWidgets.QFrame.VLine)
-            divider4.setFrameShadow(QtWidgets.QFrame.Sunken)
-            self.statusBar().addPermanentWidget(divider4)
-            
-            self.statusBar().addPermanentWidget(self.last_tps_label)
-            
-            # Divider 5
-            divider5 = QtWidgets.QFrame()
-            divider5.setFrameShape(QtWidgets.QFrame.VLine)
-            divider5.setFrameShadow(QtWidgets.QFrame.Sunken)
-            self.statusBar().addPermanentWidget(divider5)
-            
-            self.statusBar().addPermanentWidget(self.api_calls_label)
-        except Exception:
-            pass
+        self.setStatusBar(QtWidgets.QStatusBar())
+        self.status_bar_splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        self.status_bar_splitter.setChildrenCollapsible(False)
+        self.status_bar_splitter.setHandleWidth(5)
+        self.status_bar_items = {
+            "version": ("Version", self.version_label),
+            "profile": ("Profile", self.profile_name_label),
+            "last_source": ("Last Source", self.last_source_label),
+            "processing": ("Processing", self.processing_label),
+            "stats": ("User/Population Statistics", self.lbl_stats),
+            "last_tps": ("Last TPS", self.last_tps_label),
+            "api_calls": ("Live API Calls", self.api_calls_label),
+        }
+        status_bar_keys = list(self.status_bar_items)
+        status_bar_widgets = [
+            self.status_bar_items[key][1] for key in status_bar_keys
+        ]
+        for index, item in enumerate(status_bar_widgets):
+            self.status_bar_splitter.addWidget(item)
+            self.status_bar_splitter.setStretchFactor(index, 1)
+            item.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+            item.customContextMenuRequested.connect(
+                lambda position, item_key=status_bar_keys[index]:
+                    self._show_status_bar_context_menu(item_key, position)
+            )
+
+        proportions = self._read_status_bar_proportions()
+        self.status_bar_proportions = (
+            proportions if proportions else [1.0] * len(status_bar_widgets)
+        )
+        self.hidden_status_bar_item_keys = self._read_hidden_status_bar_items()
+        initial_sizes = self.status_bar_proportions
+        self.status_bar_splitter.setSizes([max(1, round(value * 1000)) for value in initial_sizes])
+        for key in self.hidden_status_bar_item_keys:
+            self.status_bar_items[key][1].hide()
+        self.statusBar().addWidget(self.status_bar_splitter, 1)
+
+        self.status_bar_size_save_timer = QtCore.QTimer(self)
+        self.status_bar_size_save_timer.setSingleShot(True)
+        self.status_bar_size_save_timer.setInterval(400)
+        self.status_bar_size_save_timer.timeout.connect(self._save_status_bar_proportions)
+        self.status_bar_splitter.splitterMoved.connect(self._schedule_status_bar_proportions_save)
         # Timer to poll live API events and display them in the status area
         self.api_timer = QtCore.QTimer(self)
         self.api_timer.setInterval(1000)
@@ -1650,15 +1725,24 @@ class MainWindow(QtWidgets.QMainWindow):
         groups_controls_lay.addWidget(import_label)
         
         import_buttons_lay = QtWidgets.QHBoxLayout()
-        self.btn_import_groups_csv = QtWidgets.QPushButton("Import from CSV")
+        self.btn_import_groups_csv = QtWidgets.QPushButton("Upload Groups")
         self.btn_import_groups_csv.clicked.connect(lambda: self._open_group_transfer(True, "CSV"))
-        self.btn_import_groups_csv.setToolTip("Load group definitions and memberships from a CSV file")
+        self.btn_import_groups_csv.setToolTip(
+            "Import group definitions and memberships from a CSV file into PingOne."
+        )
         import_buttons_lay.addWidget(self.btn_import_groups_csv)
         
         self.btn_import_groups_ldap = QtWidgets.QPushButton("Import from LDAP")
         self.btn_import_groups_ldap.clicked.connect(lambda: self._open_group_transfer(True, "LDAP"))
         self.btn_import_groups_ldap.setToolTip("Load group definitions and memberships from an LDAP directory")
         import_buttons_lay.addWidget(self.btn_import_groups_ldap)
+
+        self.btn_import_groups_to_ldap = QtWidgets.QPushButton("Import Groups to LDAP")
+        self.btn_import_groups_to_ldap.clicked.connect(self._import_groups_to_ldap)
+        self.btn_import_groups_to_ldap.setToolTip(
+            "Import groups from a CSV file into a selected LDAP directory."
+        )
+        import_buttons_lay.addWidget(self.btn_import_groups_to_ldap)
 
         self.btn_csv_template = QtWidgets.QPushButton("Download CSV Template")
         self.btn_csv_template.clicked.connect(self._save_group_csv_template)
@@ -1674,25 +1758,84 @@ class MainWindow(QtWidgets.QMainWindow):
         groups_controls_lay.addWidget(export_label)
         
         export_buttons_lay = QtWidgets.QHBoxLayout()
-        self.btn_export_groups_csv = QtWidgets.QPushButton("Export to CSV")
+        self.btn_export_groups_csv = QtWidgets.QPushButton("Download Groups")
         self.btn_export_groups_csv.clicked.connect(lambda: self._open_group_transfer(False, "CSV"))
-        self.btn_export_groups_csv.setToolTip("Save PingOne groups to a CSV file")
+        self.btn_export_groups_csv.setToolTip(
+            "Export groups from the active PingOne environment to a CSV file."
+        )
         export_buttons_lay.addWidget(self.btn_export_groups_csv)
         
         self.btn_export_groups_ldap = QtWidgets.QPushButton("Export to LDAP")
         self.btn_export_groups_ldap.clicked.connect(lambda: self._open_group_transfer(False, "LDAP"))
         self.btn_export_groups_ldap.setToolTip("Synchronize PingOne groups to an LDAP directory")
         export_buttons_lay.addWidget(self.btn_export_groups_ldap)
+
+        self.btn_export_groups_from_ldap = QtWidgets.QPushButton("Export Groups from LDAP")
+        self.btn_export_groups_from_ldap.clicked.connect(self._export_groups_from_ldap)
+        self.btn_export_groups_from_ldap.setToolTip(
+            "Export groups from a saved LDAP directory connection to a CSV file."
+        )
+        export_buttons_lay.addWidget(self.btn_export_groups_from_ldap)
         export_buttons_lay.addStretch()
         
         groups_controls_lay.addLayout(export_buttons_lay)
         groups_controls_lay.addStretch()
         
         groups_lay.addWidget(groups_controls)
+
+        member_controls = QtWidgets.QGroupBox("Group Member CSV Operations")
+        member_controls_lay = QtWidgets.QVBoxLayout(member_controls)
+        member_import_lay = QtWidgets.QHBoxLayout()
+        member_import_label = QtWidgets.QLabel("Import Members")
+        member_import_label.setStyleSheet("font-weight: bold;")
+        member_import_lay.addWidget(member_import_label)
+        self.btn_import_members_pingone = QtWidgets.QPushButton("Import Members to PingOne")
+        self.btn_import_members_pingone.clicked.connect(
+            lambda: self._open_group_member_transfer(True, "PingOne")
+        )
+        self.btn_import_members_pingone.setToolTip(
+            "Import direct group-member rows from a CSV file into existing PingOne groups."
+        )
+        member_import_lay.addWidget(self.btn_import_members_pingone)
+        self.btn_import_members_ldap = QtWidgets.QPushButton("Import Members to LDAP")
+        self.btn_import_members_ldap.clicked.connect(
+            lambda: self._open_group_member_transfer(True, "LDAP")
+        )
+        self.btn_import_members_ldap.setToolTip(
+            "Import direct group-member rows from a CSV file into existing LDAP groups."
+        )
+        member_import_lay.addWidget(self.btn_import_members_ldap)
+        member_import_lay.addStretch()
+        member_controls_lay.addLayout(member_import_lay)
+
+        member_export_lay = QtWidgets.QHBoxLayout()
+        member_export_label = QtWidgets.QLabel("Export Members")
+        member_export_label.setStyleSheet("font-weight: bold;")
+        member_export_lay.addWidget(member_export_label)
+        self.btn_export_members_pingone = QtWidgets.QPushButton("Export Members from PingOne")
+        self.btn_export_members_pingone.clicked.connect(
+            lambda: self._open_group_member_transfer(False, "PingOne")
+        )
+        self.btn_export_members_pingone.setToolTip(
+            "Export direct PingOne group memberships to a membership-only CSV file."
+        )
+        member_export_lay.addWidget(self.btn_export_members_pingone)
+        self.btn_export_members_ldap = QtWidgets.QPushButton("Export Members from LDAP")
+        self.btn_export_members_ldap.clicked.connect(
+            lambda: self._open_group_member_transfer(False, "LDAP")
+        )
+        self.btn_export_members_ldap.setToolTip(
+            "Export direct LDAP user memberships to a membership-only CSV file."
+        )
+        member_export_lay.addWidget(self.btn_export_members_ldap)
+        member_export_lay.addStretch()
+        member_controls_lay.addLayout(member_export_lay)
+        groups_lay.addWidget(member_controls)
         groups_lay.addStretch()
         
+        self.user_management_tab = user_tab
         self.tabs.addTab(env_scroll, "Configuration")
-        self.tabs.addTab(user_tab, "User Management")
+        self.tabs.addTab(self.user_management_tab, "User Management")
         self.tabs.addTab(groups_tab, "Groups")
         self.tabs.currentChanged.connect(self.on_main_tab_changed)
 
@@ -1717,9 +1860,17 @@ class MainWindow(QtWidgets.QMainWindow):
             if not hasattr(self, 'btn_import_groups_csv'):
                 return
             is_connected = bool(self.env_id.text() and self.cl_id.text() and self.cl_sec.text())
-            for btn in [self.btn_import_groups_csv, self.btn_import_groups_ldap,
-                       self.btn_export_groups_csv, self.btn_export_groups_ldap]:
-                btn.setEnabled(is_connected)
+            for name in (
+                "btn_import_groups_csv",
+                "btn_import_groups_ldap",
+                "btn_export_groups_csv",
+                "btn_export_groups_ldap",
+                "btn_import_members_pingone",
+                "btn_export_members_pingone",
+            ):
+                button = getattr(self, name, None)
+                if button is not None:
+                    button.setEnabled(is_connected)
             if not is_connected:
                 self._set_processing_message(
                     "Groups tab: Connect to PingOne first (Configuration tab) to manage groups.", 5000
@@ -2008,6 +2159,133 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.config_file.exists():
             with open(self.config_file, 'r') as f: return json.load(f)
         return {}
+
+    def _read_status_bar_proportions(self):
+        cfg = self._read_config()
+        meta = cfg.get('__meta__', {}) if isinstance(cfg, dict) else {}
+        saved = meta.get('status_bar_proportions') if isinstance(meta, dict) else None
+        if not isinstance(saved, list) or len(saved) != self.status_bar_splitter.count():
+            return None
+        try:
+            values = [float(value) for value in saved]
+        except (TypeError, ValueError):
+            return None
+        if any(not math.isfinite(value) or value <= 0 for value in values):
+            return None
+        total = sum(values)
+        return [value / total for value in values]
+
+    def _read_hidden_status_bar_items(self):
+        cfg = self._read_config()
+        meta = cfg.get('__meta__', {}) if isinstance(cfg, dict) else {}
+        saved = meta.get('hidden_status_bar_items', []) if isinstance(meta, dict) else []
+        if not isinstance(saved, list):
+            return set()
+        hidden = {
+            key for key in saved
+            if isinstance(key, str) and key in self.status_bar_items
+        }
+        if len(hidden) >= len(self.status_bar_items):
+            hidden.remove(next(reversed(self.status_bar_items)))
+        return hidden
+
+    def _create_status_bar_context_menu(self, item_key):
+        item = self.status_bar_items.get(item_key)
+        if item is None:
+            return None
+        item_name, widget = item
+        menu = QtWidgets.QMenu(widget)
+        hide_action = menu.addAction(f"Hide {item_name}")
+        hide_action.setEnabled(len(self.status_bar_items) - len(self.hidden_status_bar_item_keys) > 1)
+        hide_action.triggered.connect(
+            lambda checked=False: self._hide_status_bar_item(item_key)
+        )
+        return menu
+
+    def _show_status_bar_context_menu(self, item_key, position):
+        menu = self._create_status_bar_context_menu(item_key)
+        if menu is None:
+            return
+        widget = self.status_bar_items[item_key][1]
+        menu.exec(widget.mapToGlobal(position))
+
+    def _hide_status_bar_item(self, item_key):
+        if item_key not in self.status_bar_items or item_key in self.hidden_status_bar_item_keys:
+            return
+        visible_keys = [
+            key for key in self.status_bar_items
+            if key not in self.hidden_status_bar_item_keys
+        ]
+        if len(visible_keys) <= 1:
+            return
+        self._update_status_bar_proportions_from_splitter()
+        self.hidden_status_bar_item_keys.add(item_key)
+        self.status_bar_items[item_key][1].hide()
+        self._save_status_bar_proportions()
+
+    def _restore_all_status_bar_items(self):
+        self.hidden_status_bar_item_keys.clear()
+        for _name, widget in self.status_bar_items.values():
+            widget.show()
+        self.status_bar_splitter.setSizes([
+            max(1, round(value * 1000))
+            for value in self.status_bar_proportions
+        ])
+        self._save_status_bar_proportions()
+
+    def _update_status_bar_proportions_from_splitter(self):
+        sizes = self.status_bar_splitter.sizes()
+        keys = list(self.status_bar_items)
+        visible_indices = [
+            index for index, key in enumerate(keys)
+            if key not in self.hidden_status_bar_item_keys
+        ]
+        visible_total = sum(sizes[index] for index in visible_indices)
+        if visible_total <= 0:
+            return
+
+        hidden_weight = sum(
+            self.status_bar_proportions[index]
+            for index, key in enumerate(keys)
+            if key in self.hidden_status_bar_item_keys
+        )
+        visible_weight = max(0.0, 1.0 - hidden_weight)
+        for index in visible_indices:
+            self.status_bar_proportions[index] = (
+                sizes[index] / visible_total * visible_weight
+            )
+        total = sum(self.status_bar_proportions)
+        if total > 0:
+            self.status_bar_proportions = [
+                value / total for value in self.status_bar_proportions
+            ]
+
+    def _schedule_status_bar_proportions_save(self, *_):
+        self.status_bar_size_save_timer.start()
+
+    def _save_status_bar_proportions(self):
+        sizes = self.status_bar_splitter.sizes()
+        total = sum(sizes)
+        if total <= 0:
+            return
+        self._update_status_bar_proportions_from_splitter()
+        try:
+            cfg = self._read_config()
+            if not isinstance(cfg, dict):
+                raise ValueError("The profile configuration must be a JSON object.")
+            meta = cfg.setdefault('__meta__', {})
+            if not isinstance(meta, dict):
+                raise ValueError("The application settings section must be a JSON object.")
+            meta['status_bar_proportions'] = self.status_bar_proportions
+            meta['hidden_status_bar_items'] = [
+                key for key in self.status_bar_items
+                if key in self.hidden_status_bar_item_keys
+            ]
+            self._write_config(cfg)
+        except (OSError, ValueError, TypeError) as exc:
+            QtWidgets.QMessageBox.critical(
+                self, "Save Settings", f"Could not save status bar proportions: {exc}"
+            )
 
     def _write_config(self, data: dict):
         """Atomically persist profiles config to avoid truncated JSON on interruption."""
@@ -2315,6 +2593,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.api_timer.stop()
         except Exception:
             pass
+        if hasattr(self, 'status_bar_size_save_timer'):
+            self.status_bar_size_save_timer.stop()
+            self._save_status_bar_proportions()
         self.save_window_geometry()
         super().closeEvent(event)
 
@@ -2519,6 +2800,47 @@ class MainWindow(QtWidgets.QMainWindow):
         except (OSError, ValueError, TypeError) as exc:
             QtWidgets.QMessageBox.critical(
                 self, "Save Settings", f"Could not save application settings: {exc}"
+            )
+
+    def _get_connection_test_navigation_preference(self):
+        try:
+            cfg = self._read_config()
+            if not isinstance(cfg, dict):
+                raise ValueError("The profile configuration must be a JSON object.")
+            meta = cfg.get('__meta__', {})
+            if not isinstance(meta, dict):
+                raise ValueError("The application settings section must be a JSON object.")
+            preference = meta.get('credential_test_navigation', 'ask')
+            return preference if preference in ('ask', 'always', 'never') else 'ask'
+        except (OSError, ValueError, TypeError) as exc:
+            QtWidgets.QMessageBox.critical(
+                self,
+                "Connection Test Settings",
+                f"Could not read the saved navigation preference: {exc}",
+            )
+            return 'ask'
+
+    def _save_connection_test_navigation_preference(self, preference):
+        try:
+            if preference not in ('ask', 'always', 'never'):
+                raise ValueError("Invalid connection-test navigation preference.")
+            cfg = self._read_config()
+            if not isinstance(cfg, dict):
+                raise ValueError("The profile configuration must be a JSON object.")
+            meta = cfg.setdefault('__meta__', {})
+            if not isinstance(meta, dict):
+                raise ValueError("The application settings section must be a JSON object.")
+            if preference == 'ask':
+                meta.pop('credential_test_navigation', None)
+            else:
+                meta['credential_test_navigation'] = preference
+            cfg['__meta__'] = meta
+            self._write_config(cfg)
+        except (OSError, ValueError, TypeError) as exc:
+            QtWidgets.QMessageBox.critical(
+                self,
+                "Connection Test Settings",
+                f"Could not save the navigation preference: {exc}",
             )
 
     def save_profile_option(self):
@@ -3408,6 +3730,22 @@ class MainWindow(QtWidgets.QMainWindow):
     def _open_group_transfer(self, importing, source):
         from ui.group_transfer import run_transfer
         run_transfer(self, importing, source)
+
+    def _open_group_member_transfer(self, importing, source):
+        from ui.group_transfer import run_ldap_members, run_pingone_members
+
+        if source == "LDAP":
+            run_ldap_members(self, importing)
+        else:
+            run_pingone_members(self, importing)
+
+    def _export_groups_from_ldap(self):
+        from ui.group_transfer import run_ldap_export
+        run_ldap_export(self)
+
+    def _import_groups_to_ldap(self):
+        from ui.group_transfer import run_ldap_import
+        run_ldap_import(self)
 
     def _save_group_csv_template(self):
         import csv
@@ -6646,6 +6984,41 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception as e:
             QtWidgets.QMessageBox.warning(self, "Archive Logs", f"Failed to archive logs: {e}")
 
+    def _navigate_to_user_management(self):
+        self.tabs.setCurrentWidget(self.user_management_tab)
+
+    def _handle_successful_credentials_test(self, success_message):
+        preference = self._get_connection_test_navigation_preference()
+        if preference == 'always':
+            self._navigate_to_user_management()
+            return
+        if preference == 'never':
+            return
+
+        prompt = QtWidgets.QMessageBox(self)
+        prompt.setIcon(QtWidgets.QMessageBox.Icon.Information)
+        prompt.setWindowTitle("Test Credentials")
+        prompt.setText(success_message)
+        prompt.setInformativeText("Switch to the User Management tab?")
+        prompt.setStandardButtons(
+            QtWidgets.QMessageBox.StandardButton.Yes
+            | QtWidgets.QMessageBox.StandardButton.No
+        )
+        prompt.setDefaultButton(QtWidgets.QMessageBox.StandardButton.No)
+        remember_choice = QtWidgets.QCheckBox("Remember my choice")
+        prompt.setCheckBox(remember_choice)
+        answer = prompt.exec()
+        if answer not in (
+            QtWidgets.QMessageBox.StandardButton.Yes,
+            QtWidgets.QMessageBox.StandardButton.No,
+        ):
+            return
+        if remember_choice.isChecked():
+            saved_preference = 'always' if answer == QtWidgets.QMessageBox.StandardButton.Yes else 'never'
+            self._save_connection_test_navigation_preference(saved_preference)
+        if answer == QtWidgets.QMessageBox.StandardButton.Yes:
+            self._navigate_to_user_management()
+
     def test_credentials(self):
         """Attempt to obtain a token using provided credentials and report result.
 
@@ -6690,7 +7063,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 success_msg = f"Token obtained successfully.\nConnected to: {profile_name}"
             else:
                 success_msg = "Token obtained successfully."
-            QtWidgets.QMessageBox.information(self, "Test Credentials", success_msg)
+            self._handle_successful_credentials_test(success_msg)
             try:
                 api_client.credential_logger.info(f"Test credentials succeeded: env={client.env_id}, client_id={client.client_id}")
             except Exception:
