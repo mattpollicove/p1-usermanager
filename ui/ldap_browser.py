@@ -4,7 +4,7 @@ import logging
 from typing import Dict, Tuple
 
 from PySide6 import QtCore, QtGui, QtWidgets
-from ldap3 import BASE, SUBTREE
+from ldap3 import BASE, LEVEL
 
 logger = logging.getLogger(__name__)
 
@@ -188,10 +188,6 @@ def browse_ldap_dn(parent, config: Dict, title: str = "Select DN") -> str:
                 else:
                     info_label.setText(f"Found {len(contexts)} directory suffix(es). Click to expand and browse.")
             
-            if domain_partition_item:
-                tree.expandItem(domain_partition_item)
-                tree.setCurrentItem(domain_partition_item)
-        
         def expand_item(item):
             """Load child entries when a tree item is expanded."""
             dn = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
@@ -216,7 +212,7 @@ def browse_ldap_dn(parent, config: Dict, title: str = "Select DN") -> str:
                     else:
                         search_filter = "(|(objectClass=*))"
                     
-                    conn.search(dn, search_filter, search_scope=SUBTREE, 
+                    conn.search(dn, search_filter, search_scope=LEVEL,
                                attributes=['name', 'cn', 'objectClass'], size_limit=1000)
                     children = sorted(conn.entries, key=lambda e: str(e.entry_dn))
                     for entry in children:
@@ -237,6 +233,8 @@ def browse_ldap_dn(parent, config: Dict, title: str = "Select DN") -> str:
                             expand_item(item)
                         return
                 logger.debug(f"Error expanding LDAP tree item: {e}")
+                info_label.setText(f"Could not expand {dn}: {e}")
+                QtWidgets.QTreeWidgetItem(item, ["Could not load; collapse and expand to retry."])
         
         def on_filter_changed():
             """Refresh tree when filter checkbox is toggled."""
@@ -343,7 +341,13 @@ def browse_ldap_dn(parent, config: Dict, title: str = "Select DN") -> str:
         ou_only_cb.toggled.connect(on_filter_changed)
         search_input.textChanged.connect(on_search_changed)
         search_clear_btn.clicked.connect(lambda: search_input.clear())
-    
+
+        # Auto-expand only after itemExpanded is connected, or the initial
+        # placeholder never invokes the loader.
+        if domain_partition_item:
+            tree.expandItem(domain_partition_item)
+            tree.setCurrentItem(domain_partition_item)
+
     except Exception as e:
         logger.error(f"Error initializing LDAP browser: {e}")
         info_label.setText(f"Error: {e}")

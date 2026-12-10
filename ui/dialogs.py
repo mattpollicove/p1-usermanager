@@ -4903,7 +4903,15 @@ class BuildGroupStructureDialog(QtWidgets.QDialog):
         self.parent_window = parent_window
         
         dpi = get_dpi_scale()
-        self.setMinimumSize(scale_size_2d(800, 600, dpi))
+        apply_screen_relative_size(
+            self,
+            scale_size(800, dpi),
+            scale_size(600, dpi),
+            scale_size(900, dpi),
+            scale_size(650, dpi),
+            max_w_ratio=0.75,
+            max_h_ratio=0.70,
+        )
         
         layout = QtWidgets.QVBoxLayout(self)
         
@@ -5159,7 +5167,15 @@ class ReconcileGroupMembershipDialog(QtWidgets.QDialog):
         self.user_decisions = {}  # Track user decisions for each group
         
         dpi = get_dpi_scale()
-        self.setMinimumSize(scale_size_2d(1000, 700, dpi))
+        apply_screen_relative_size(
+            self,
+            scale_size(1000, dpi),
+            scale_size(700, dpi),
+            scale_size(1100, dpi),
+            scale_size(750, dpi),
+            max_w_ratio=0.80,
+            max_h_ratio=0.75,
+        )
         
         layout = QtWidgets.QVBoxLayout(self)
         

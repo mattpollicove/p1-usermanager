@@ -47,17 +47,22 @@ class DirectoryMapping:
     group_filter: str = ""
     first_gid: int = 0
 
-    def validate(self):
+    def validate_groups(self):
         dn_key(self.group_base)
+        if not ATTR.fullmatch(self.group_class):
+            raise ValueError("Choose a valid LDAP group object class.")
+        if self.group_filter and not (self.group_filter.startswith("(") and self.group_filter.endswith(")")):
+            raise ValueError("Enter a parenthesized LDAP group filter.")
+
+    def validate(self):
+        self.validate_groups()
         dn_key(self.user_base)
-        if not ATTR.fullmatch(self.group_class) or not ATTR.fullmatch(self.username):
-            raise ValueError("Choose valid LDAP object class and username attribute names.")
+        if not ATTR.fullmatch(self.username):
+            raise ValueError("Choose a valid LDAP username attribute name.")
         if self.membership not in {"member", "uniqueMember", "memberUid", "memberOf"}:
             raise ValueError("Unsupported LDAP membership attribute.")
         if not self.user_filter.startswith("(") or not self.user_filter.endswith(")"):
             raise ValueError("Enter an LDAP user filter, such as (objectClass=person).")
-        if self.group_filter and not (self.group_filter.startswith("(") and self.group_filter.endswith(")")):
-            raise ValueError("Enter a parenthesized LDAP group filter.")
 
 
 def dn_key(dn):
@@ -191,7 +196,10 @@ def search(conn, base, query, attributes, scope=SUBTREE):
         conn.search(base, query, scope, attributes=list(dict.fromkeys(attributes)),
                     paged_size=500 if scope == SUBTREE else None, paged_cookie=cookie)
         result = conn.result
-        if result["result"] != 0 or any(item["type"] == "searchResRef" for item in conn.response):
+        # AD commonly returns referrals to DNS/configuration partitions for a
+        # successful domain-root search. The requested naming context is still
+        # complete; auto_referrals=False deliberately excludes those partitions.
+        if result["result"] != 0:
             raise ValueError(f"Incomplete LDAP search under {base}: {result.get('description')}.")
         entries.extend(item for item in conn.response if item["type"] == "searchResEntry")
         cookie = result.get("controls", {}).get(PAGING, {}).get("value", {}).get("cookie")
@@ -202,11 +210,28 @@ def search(conn, base, query, attributes, scope=SUBTREE):
         seen.add(cookie)
 
 
-def directory_entries(conn, mapping, exporting=False):
-    mapping.validate()
+def group_search_filter(mapping):
     group_filter = f"(objectClass={mapping.group_class})"
     if mapping.group_filter:
         group_filter = f"(&{group_filter}{mapping.group_filter})"
+    return group_filter
+
+
+def directory_group_names(conn, mapping):
+    mapping.validate_groups()
+    groups = search(conn, mapping.group_base, group_search_filter(mapping), ["cn"])
+    data = Transfer()
+    for entry in groups:
+        key = entry["dn"]
+        if key in data.groups:
+            raise ValueError(f"Duplicate LDAP group DN: {key}.")
+        data.groups[key] = Group(key, single(entry, "cn", required=True))
+    return data
+
+
+def directory_entries(conn, mapping, exporting=False):
+    mapping.validate()
+    group_filter = group_search_filter(mapping)
     group_attrs = ["cn", mapping.membership, "description"]
     user_attrs = [mapping.username]
     if mapping.membership == "uniqueMember":

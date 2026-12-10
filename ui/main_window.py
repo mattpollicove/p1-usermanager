@@ -145,6 +145,7 @@ APP_NAME = "PingOne UserManager"
 APP_VERSION = read_version()  # Read from version.txt
 KEYRING_SERVICE = "pingone_usermanager"
 KEYCHAIN_ALLOW_ALL_APPS = True
+NON_PROFILE_CONFIG_KEYS = frozenset({"ldap_connections", "db_connections"})
 
 
 # Predefined help texts to avoid reallocating large strings on each call.
@@ -207,7 +208,7 @@ Status Bar:
 - Use Logs -> Show Log Files to open log viewers with in-window controls.
 
 Preferences:
-- Access via File → Preferences (Cmd/Ctrl+,) or the application menu on macOS.
+- Access via File → Preferences (Cmd/Ctrl+,); on macOS, Settings → Preferences is also available.
 - Contains all application settings and runtime options.
 - Color scheme: Choose Light, Dark, Solarized Light/Dark, Dracula, Nord, or Classic Blue (white on blue).
 - Cmd/Ctrl+D: Toggle between Light and Dark themes.
@@ -299,8 +300,8 @@ The Groups tab provides a unified interface for managing group memberships and s
 between PingOne and external directories (CSV or LDAP).
 
 Importing Groups:
-- Upload Groups (Import from CSV): Load group definitions and direct user memberships from a CSV file.
-  • Download CSV Template saves the standard headers; add your own data rows.
+- Import Groups → CSV file to PingOne: Load group definitions and direct user memberships from a CSV file.
+  • Groups → Download CSV Template saves the standard headers; add your own data rows.
   • Map source columns to group fields, including record_type, in the mapping dialog.
     Source headers must be nonempty and unique; each mapped target must be unique.
   • Use group, nesting, and membership record types for group definitions, parent/child
@@ -311,12 +312,12 @@ Importing Groups:
   • Imports are additive by default. You can select existing groups for replacement
     of direct memberships and review removals before applying changes.
   
-- Import from LDAP: Synchronize groups and memberships from an LDAP directory (AD, OpenLDAP, etc.).
+- Import Groups → LDAP directory to PingOne: Synchronize groups and memberships from an LDAP directory (AD, OpenLDAP, etc.).
   • Supports both memberOf (backlinks) and memberUid/member (direct) membership models.
   • Optionally replace existing direct memberships in PingOne groups.
   • Requires an LDAP directory configured in Manage LDAP Connections.
 
-- Import Groups to LDAP: Upload a typed group CSV to a selected LDAP directory.
+- Import Groups → CSV file to LDAP directory: Upload a typed group CSV to a selected LDAP directory.
   • Review the target group base DN and preview the constructed group DNs before applying.
   • Existing memberships are retained; missing memberships are added and supplied descriptions are updated.
   • Plain LDAP requires confirmation because bind credentials are not transport-encrypted.
@@ -328,16 +329,21 @@ Importing Groups:
   • LDAP replacement preserves nested-group and unresolved membership values.
 
 Exporting Groups:
-- Download Groups (Export from PingOne): Save all PingOne groups and their direct memberships to a CSV file.
+- Export Groups → PingOne to CSV file: Save all PingOne groups and their direct memberships to a CSV file.
   • Useful for backup, audit, or preparing data for other systems.
   
-- Export to LDAP: Synchronize PingOne groups and memberships back to an LDAP directory.
+- Export Groups → PingOne to LDAP directory: Synchronize PingOne groups and memberships back to an LDAP directory.
   • Creates or updates groups and their direct membership entries.
   • Explicit nesting is supported; inherited memberships are not written as direct memberships.
   • Requires an LDAP directory configured in Manage LDAP Connections.
 
-- Export Groups from LDAP: Save groups and memberships from a selected LDAP directory to CSV.
-  • Uses the saved LDAP connection settings and selected search bases/filters.
+- Export Groups → LDAP directory to CSV file: Save group names and LDAP DN keys from a selected LDAP directory to CSV.
+  • Uses the saved LDAP connection settings and selected search bases/filters; users and memberships are not queried.
+  • Use Group base DN → Browse to navigate one directory level at a time. The domain partition expands
+    automatically; select a group search base and click OK. Expansion failures can be retried by collapsing
+    and re-expanding the entry.
+  • Keep the AD domain root (for example, DC=example,DC=com) to export all domain groups. Successful referrals
+    to DNS or configuration partitions are ignored; choose an OU base only to intentionally narrow the export.
   • Plain LDAP requires confirmation because bind credentials are not transport-encrypted.
 
 - Export Members from PingOne / LDAP: Download only direct user-membership rows to CSV.
@@ -392,25 +398,45 @@ class MainWindow(QtWidgets.QMainWindow):
         # Initialize theme manager
         self.theme_manager = ThemeManager()
         
-        # Set DPI-aware window size (not full screen) and center on screen
+        # Set dynamic window size based on content and screen availability
         try:
             screen = QtWidgets.QApplication.primaryScreen()
             if screen:
                 screen_geometry = screen.availableGeometry()
+                screen_width = screen_geometry.width()
+                screen_height = screen_geometry.height()
                 dpi_scale = screen.devicePixelRatio()
                 
-                # Calculate 75% of screen as the initial/target size
-                initial_width = int(screen_geometry.width() * 0.75)
-                initial_height = int(screen_geometry.height() * 0.75)
+                # Calculate content-based sizing with DPI awareness
+                # Base minimum size for content to be readable
+                min_width = int(800 * max(1.0, dpi_scale * 0.8))
+                min_height = int(600 * max(1.0, dpi_scale * 0.8))
                 
-                # Set minimum size to be smaller than 75% to allow window to be 75% or less
-                # Use 800x600 as base minimum, adjusted for DPI
-                min_width = min(int(800 * max(1.0, dpi_scale * 0.8)), initial_width)
-                min_height = min(int(600 * max(1.0, dpi_scale * 0.8)), initial_height)
+                # Calculate adaptive initial size based on available screen space
+                # Use 85% of available width for wider displays, 75% for smaller ones
+                if screen_width >= 1920:
+                    width_ratio = 0.85
+                elif screen_width >= 1366:
+                    width_ratio = 0.80
+                else:
+                    width_ratio = 0.75
+
+                if screen_height >= 1440:
+                    height_ratio = 0.80
+                else:
+                    height_ratio = 0.75
+
+                # Calculate initial size with DPI scaling
+                initial_width = max(min_width, int(screen_width * width_ratio))
+                initial_height = max(min_height, int(screen_height * height_ratio))
+
+                # Cap to reasonable maximums (90% of screen)
+                initial_width = min(initial_width, int(screen_width * 0.90))
+                initial_height = min(initial_height, int(screen_height * 0.90))
+
                 self.setMinimumSize(min_width, min_height)
-                
-                # Set initial size to 75% of screen and center the window
                 self.resize(initial_width, initial_height)
+
                 # Center the window on screen
                 x = screen_geometry.x() + (screen_geometry.width() - initial_width) // 2
                 y = screen_geometry.y() + (screen_geometry.height() - initial_height) // 2
@@ -1263,10 +1289,13 @@ class MainWindow(QtWidgets.QMainWindow):
         rollback_import_action.setShortcut(QtGui.QKeySequence(SHORTCUT_MODIFIER | QtCore.Qt.KeyboardModifier.ShiftModifier | QtCore.Qt.Key.Key_R))
         file_menu.addSeparator()
         
-        # Preferences action - accessible via File menu and keyboard shortcut
+        # Use a normal action so menu activation follows the same Qt slot on every platform.
         self.preferences_action = QtGui.QAction("Preferences...", self)
         self.preferences_action.triggered.connect(self.show_preferences_dialog)
-        self.preferences_action.setShortcut(QtGui.QKeySequence(SHORTCUT_MODIFIER | QtCore.Qt.Key.Key_Comma))
+        self.preferences_action.setMenuRole(QtGui.QAction.MenuRole.NoRole)
+        self.preferences_action.setShortcut(
+            QtGui.QKeySequence(SHORTCUT_MODIFIER | QtCore.Qt.Key.Key_Comma)
+        )
         self.preferences_action.setToolTip(f"Open application preferences ({'Cmd' if IS_MACOS else 'Ctrl'}+,)")
         file_menu.addAction(self.preferences_action)
         file_menu.addSeparator()
@@ -1352,6 +1381,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     lambda checked=False, importing=importing, source=source:
                     self._open_group_transfer(importing, source)
                 )
+        template_action = groups_menu.addAction("Download CSV Template...")
+        template_action.triggered.connect(lambda: self._save_group_csv_template())
         
         groups_menu.addSeparator()
         
@@ -1379,21 +1410,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self.logs_archive = logs_menu.addAction("Archive Logs...")
         self.logs_archive.triggered.connect(self.archive_logs)
         
-        # Add a Settings menu for easy access to preferences
-        settings_menu = menubar.addMenu("Settings")
-        settings_preferences_action = settings_menu.addAction("Preferences...")
-        settings_preferences_action.triggered.connect(self.show_preferences_dialog)
-        settings_preferences_action.setShortcut(QtGui.QKeySequence(SHORTCUT_MODIFIER | QtCore.Qt.KeyboardModifier.ShiftModifier | QtCore.Qt.Key.Key_Comma))
+        # On macOS, expose the ordinary Preferences action in a top-level Settings menu.
+        self.settings_menu = menubar.addMenu("Settings")
+        if IS_MACOS:
+            self.settings_menu.addAction(self.preferences_action)
+        else:
+            settings_preferences_action = self.settings_menu.addAction("Preferences...")
+            settings_preferences_action.triggered.connect(self.show_preferences_dialog)
+            settings_preferences_action.setShortcut(QtGui.QKeySequence(SHORTCUT_MODIFIER | QtCore.Qt.KeyboardModifier.ShiftModifier | QtCore.Qt.Key.Key_Comma))
         
         help_menu = menubar.addMenu("Help")
         
-        # Add Preferences to Help menu for easy discoverability
-        help_preferences_action = help_menu.addAction("Preferences...")
-        help_preferences_action.triggered.connect(self.show_preferences_dialog)
-        help_preferences_action.setShortcut(QtGui.QKeySequence(SHORTCUT_MODIFIER | QtCore.Qt.Key.Key_Comma))
-        help_menu.addSeparator()
+        # Add Preferences to Help menu for easy discoverability on non-macOS platforms.
+        if not IS_MACOS:
+            help_preferences_action = help_menu.addAction("Preferences...")
+            help_preferences_action.triggered.connect(self.show_preferences_dialog)
+            help_preferences_action.setShortcut(QtGui.QKeySequence(SHORTCUT_MODIFIER | QtCore.Qt.Key.Key_Comma))
+            help_menu.addSeparator()
         
         config_help_action = help_menu.addAction("Configuration Help")
+        config_help_action.setMenuRole(QtGui.QAction.MenuRole.NoRole)
         config_help_action.triggered.connect(self.show_config_help)
         user_help_action = help_menu.addAction("User Management Help")
         user_help_action.triggered.connect(self.show_user_help)
@@ -1719,63 +1755,41 @@ class MainWindow(QtWidgets.QMainWindow):
         groups_controls = QtWidgets.QGroupBox("Group Operations")
         groups_controls_lay = QtWidgets.QVBoxLayout(groups_controls)
         
-        # Import controls
-        import_label = QtWidgets.QLabel("Import Groups")
-        import_label.setStyleSheet("font-weight: bold; margin-top: 10px;")
-        groups_controls_lay.addWidget(import_label)
-        
         import_buttons_lay = QtWidgets.QHBoxLayout()
-        self.btn_import_groups_csv = QtWidgets.QPushButton("Upload Groups")
-        self.btn_import_groups_csv.clicked.connect(lambda: self._open_group_transfer(True, "CSV"))
-        self.btn_import_groups_csv.setToolTip(
-            "Import group definitions and memberships from a CSV file into PingOne."
+        self.btn_import_groups = QtWidgets.QPushButton("Import Groups")
+        self.btn_import_groups.setToolTip("Choose where to read groups from and where to write them.")
+        import_menu = QtWidgets.QMenu(self.btn_import_groups)
+        self.import_groups_csv_pingone_action = import_menu.addAction("CSV file to PingOne")
+        self.import_groups_csv_pingone_action.triggered.connect(
+            lambda: self._open_group_transfer(True, "CSV")
         )
-        import_buttons_lay.addWidget(self.btn_import_groups_csv)
-        
-        self.btn_import_groups_ldap = QtWidgets.QPushButton("Import from LDAP")
-        self.btn_import_groups_ldap.clicked.connect(lambda: self._open_group_transfer(True, "LDAP"))
-        self.btn_import_groups_ldap.setToolTip("Load group definitions and memberships from an LDAP directory")
-        import_buttons_lay.addWidget(self.btn_import_groups_ldap)
-
-        self.btn_import_groups_to_ldap = QtWidgets.QPushButton("Import Groups to LDAP")
-        self.btn_import_groups_to_ldap.clicked.connect(self._import_groups_to_ldap)
-        self.btn_import_groups_to_ldap.setToolTip(
-            "Import groups from a CSV file into a selected LDAP directory."
+        self.import_groups_ldap_pingone_action = import_menu.addAction("LDAP directory to PingOne")
+        self.import_groups_ldap_pingone_action.triggered.connect(
+            lambda: self._open_group_transfer(True, "LDAP")
         )
-        import_buttons_lay.addWidget(self.btn_import_groups_to_ldap)
-
-        self.btn_csv_template = QtWidgets.QPushButton("Download CSV Template")
-        self.btn_csv_template.clicked.connect(self._save_group_csv_template)
-        self.btn_csv_template.setToolTip("Save the supported header format for importing PingOne groups")
-        import_buttons_lay.addWidget(self.btn_csv_template)
+        self.import_groups_csv_ldap_action = import_menu.addAction("CSV file to LDAP directory")
+        self.import_groups_csv_ldap_action.triggered.connect(lambda: self._import_groups_to_ldap())
+        self.btn_import_groups.setMenu(import_menu)
+        import_buttons_lay.addWidget(self.btn_import_groups)
         import_buttons_lay.addStretch()
-        
         groups_controls_lay.addLayout(import_buttons_lay)
-        
-        # Export controls
-        export_label = QtWidgets.QLabel("Export Groups")
-        export_label.setStyleSheet("font-weight: bold; margin-top: 15px;")
-        groups_controls_lay.addWidget(export_label)
-        
-        export_buttons_lay = QtWidgets.QHBoxLayout()
-        self.btn_export_groups_csv = QtWidgets.QPushButton("Download Groups")
-        self.btn_export_groups_csv.clicked.connect(lambda: self._open_group_transfer(False, "CSV"))
-        self.btn_export_groups_csv.setToolTip(
-            "Export groups from the active PingOne environment to a CSV file."
-        )
-        export_buttons_lay.addWidget(self.btn_export_groups_csv)
-        
-        self.btn_export_groups_ldap = QtWidgets.QPushButton("Export to LDAP")
-        self.btn_export_groups_ldap.clicked.connect(lambda: self._open_group_transfer(False, "LDAP"))
-        self.btn_export_groups_ldap.setToolTip("Synchronize PingOne groups to an LDAP directory")
-        export_buttons_lay.addWidget(self.btn_export_groups_ldap)
 
-        self.btn_export_groups_from_ldap = QtWidgets.QPushButton("Export Groups from LDAP")
-        self.btn_export_groups_from_ldap.clicked.connect(self._export_groups_from_ldap)
-        self.btn_export_groups_from_ldap.setToolTip(
-            "Export groups from a saved LDAP directory connection to a CSV file."
+        export_buttons_lay = QtWidgets.QHBoxLayout()
+        self.btn_export_groups = QtWidgets.QPushButton("Export Groups")
+        self.btn_export_groups.setToolTip("Choose where to read groups from and where to write them.")
+        export_menu = QtWidgets.QMenu(self.btn_export_groups)
+        self.export_groups_pingone_csv_action = export_menu.addAction("PingOne to CSV file")
+        self.export_groups_pingone_csv_action.triggered.connect(
+            lambda: self._open_group_transfer(False, "CSV")
         )
-        export_buttons_lay.addWidget(self.btn_export_groups_from_ldap)
+        self.export_groups_pingone_ldap_action = export_menu.addAction("PingOne to LDAP directory")
+        self.export_groups_pingone_ldap_action.triggered.connect(
+            lambda: self._open_group_transfer(False, "LDAP")
+        )
+        self.export_groups_ldap_csv_action = export_menu.addAction("LDAP directory to CSV file")
+        self.export_groups_ldap_csv_action.triggered.connect(lambda: self._export_groups_from_ldap())
+        self.btn_export_groups.setMenu(export_menu)
+        export_buttons_lay.addWidget(self.btn_export_groups)
         export_buttons_lay.addStretch()
         
         groups_controls_lay.addLayout(export_buttons_lay)
@@ -1857,14 +1871,14 @@ class MainWindow(QtWidgets.QMainWindow):
         """Enable/disable group management buttons based on PingOne connection status."""
         try:
             # Check if buttons exist (may not be initialized yet during early startup)
-            if not hasattr(self, 'btn_import_groups_csv'):
+            if not hasattr(self, 'btn_import_groups'):
                 return
             is_connected = bool(self.env_id.text() and self.cl_id.text() and self.cl_sec.text())
             for name in (
-                "btn_import_groups_csv",
-                "btn_import_groups_ldap",
-                "btn_export_groups_csv",
-                "btn_export_groups_ldap",
+                "import_groups_csv_pingone_action",
+                "import_groups_ldap_pingone_action",
+                "export_groups_pingone_csv_action",
+                "export_groups_pingone_ldap_action",
                 "btn_import_members_pingone",
                 "btn_export_members_pingone",
             ):
@@ -1873,7 +1887,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     button.setEnabled(is_connected)
             if not is_connected:
                 self._set_processing_message(
-                    "Groups tab: Connect to PingOne first (Configuration tab) to manage groups.", 5000
+                    "Groups tab: PingOne credentials are needed for PingOne transfers; LDAP-only transfers remain available.", 5000
                 )
         except Exception:
             pass
@@ -2614,7 +2628,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.profile_list.blockSignals(True); self.profile_list.clear()
         # Populate only profile names (filter out any __meta__ app-level keys)
-        profile_names = [k for k in cfg.keys() if not (isinstance(k, str) and k.startswith('__'))]
+        profile_names = [
+            k for k in cfg.keys()
+            if not (isinstance(k, str) and k.startswith('__'))
+            and k not in NON_PROFILE_CONFIG_KEYS
+        ]
         self.profile_list.addItems(profile_names)
         self.profile_list.blockSignals(False)
         # Load app-level auto-connect setting if present
@@ -2656,7 +2674,16 @@ class MainWindow(QtWidgets.QMainWindow):
         if not isinstance(cfg, dict):
             return False
         migrated_any = False
+        ldap_connections = cfg.get("ldap_connections")
+        if (
+            isinstance(ldap_connections, dict)
+            and ldap_connections.get("columns") == self.default_columns
+        ):
+            del ldap_connections["columns"]
+            migrated_any = True
         for name, data in cfg.items():
+            if name in NON_PROFILE_CONFIG_KEYS or (isinstance(name, str) and name.startswith('__')):
+                continue
             cols = data.get('columns') if isinstance(data, dict) else None
             if not cols:
                 # Nothing to migrate; initialize with defaults
@@ -3100,6 +3127,13 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             cfg = self._read_config()
             conns = cfg.get('ldap_connections', {})
+            if not isinstance(conns, dict):
+                raise ValueError("Saved LDAP connections must be a mapping.")
+            invalid_names = [name for name, data in conns.items() if not isinstance(data, dict)]
+            if invalid_names:
+                raise ValueError(
+                    "Invalid saved LDAP connection data for: " + ", ".join(invalid_names)
+                )
             dlg = LDAPConnectionsManager(conns.copy(), self, allow_selection=allow_selection)
             dlg.exec()
             cfg['ldap_connections'] = dlg.get_connections()
@@ -3778,9 +3812,12 @@ class MainWindow(QtWidgets.QMainWindow):
             
             conn = conns[name]
             
-            # Step 2: Open group structure builder dialog
+            # Step 2: Create PingOne client for the dialog
+            client = api_client.PingOneClient(self.env_id.text(), self.cl_id.text(), self.cl_sec.text())
+
+            # Step 3: Open group structure builder dialog
             from ui.dialogs import BuildGroupStructureDialog
-            dialog = BuildGroupStructureDialog(self, name, conn, self.client)
+            dialog = BuildGroupStructureDialog(self, name, conn, client)
             if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
                 # Groups built successfully
                 QtWidgets.QMessageBox.information(
@@ -3801,9 +3838,11 @@ class MainWindow(QtWidgets.QMainWindow):
             
             conn = conns[name]
             
-            # Step 2: Open reconciliation dialog
+            # Step 2: Create PingOne client for the dialog
+            client = api_client.PingOneClient(self.env_id.text(), self.cl_id.text(), self.cl_sec.text())
+            # Step 3: Open reconciliation dialog
             from ui.dialogs import ReconcileGroupMembershipDialog
-            dialog = ReconcileGroupMembershipDialog(self, name, conn, self.client)
+            dialog = ReconcileGroupMembershipDialog(self, name, conn, client)
             if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
                 # Membership reconciled successfully
                 QtWidgets.QMessageBox.information(

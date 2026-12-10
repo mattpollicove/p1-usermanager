@@ -64,3 +64,14 @@ All user prompts during a session are recorded here with timestamps.
 - **[2026-12-08 16:37:50 EST]** "these rules should be the default for every session. do we need to save as agents.md"
 - **[2026-12-08 16:38:17 EST]** "yes" [Approved creating the project-level CLAUDE.md with the supplied development rules.]
 - **[2026-12-08 16:40:42 EST]** "commit and push to github"
+- **[2026-12-08 16:44:57 EST]** "merge this to the main branch"
+
+## Session: 2026-12-10
+
+- **[2026-12-10 10:18:49 EST]** "running group export, getting message: Incomplete LDAP search under dc=pollicove,dc=net: success. started from group base dn dc=pollicove,dc=net. advise if I should be starting deeper in tree." [Supplied authorized Active Directory test connection details; credentials redacted.]
+- **[2026-12-10 10:25:42 EST]** "yes" [Approved fixing successful LDAP referrals being treated as incomplete searches, with regression tests and real AD verification.]
+- **[2026-12-10 10:37:07 EST]** "when I try to browse the dn structure, it gets stuck here. I can manually enter the searches starting point, but I would also like to naviage graphically"
+- **[2026-12-10 10:39:08 EST]** "yes" [Approved fixing DN browser initial expansion, incremental hierarchy loading, error reporting, tests, and documentation.]
+- **[2026-12-10 10:42:28 EST]** "yes" [Approved read-only LDAP verification against the saved pollicove.net profile.]
+- **[2026-12-10 10:47:05 EST]** "What is this message? Is it an error or wanring? qt.accessibility.table: Cell requested for row 0 is out of bounds for table with 0 rows! Resizing table model."
+- **[2026-12-10 10:47:50 EST]** "bump version to .865, commit to main and push"

@@ -17,9 +17,41 @@ This file tracks issues that have been encountered and resolved. When making cod
 
 ### Current (Active/Pending)
 
-_None at this time._
+- **Date**: 2026-12-10
+- **Issue**: `GroupTransferUiTests.test_group_names_mapping_only_shows_group_search_fields` reports a passing assertion, then exits with code 139 during Python/Qt interpreter shutdown. The full group-transfer module likewise reports `OK` before the teardown crash.
+- **Root Cause**: Under investigation. The faulthandler trace ends in Qt `QPushButton`/`QObject` destruction after Python has exited the test; the LDAP search tests and remaining 24 functional tests exit normally.
+- **Solution**: Pending. Keep this UI test-lifecycle issue separate from LDAP behavior; reproduce it independently with `QT_QPA_PLATFORM=offscreen venv/bin/python -X faulthandler -m unittest tests.test_group_transfer.GroupTransferUiTests.test_group_names_mapping_only_shows_group_search_fields`.
+- **Files Affected**: `tests/test_group_transfer.py` (`GroupTransferUiTests`)
+- **Prevention**: Check Qt dialog, child-widget, and application lifetimes in UI tests; require both test success and a clean process exit before considering UI tests fully verified.
+- **Status**: ACTIVE (2026-12-10)
+
+- **Date**: 2026-12-10
+- **Issue**: `ConfigurationActionTests.test_default_test_action_is_visible_and_executable` fails in the deliberately resized 320×300 offscreen test window because the Execute button extends six pixels beyond the 205-pixel scroll viewport.
+- **Root Cause**: The vertically scrollable Credentials form does not automatically scroll its default action fully into view after the extreme test resize. The same failure reproduces against unmodified 0.864 code, so it is not introduced by 0.865 changes.
+- **Solution**: Pending. Determine whether startup should call `ensureWidgetVisible()` for the default action or whether the test should explicitly scroll before asserting both controls are visible.
+- **Files Affected**: `ui/main_window.py`, `tests/test_config_actions.py` (`ConfigurationActionTests.test_default_test_action_is_visible_and_executable`)
+- **Prevention**: Test configuration actions at supported minimum dimensions as well as artificially small window sizes; distinguish scrollable content from off-layout widgets.
+- **Status**: ACTIVE (2026-12-10)
 
 ### Resolved
+
+- **Date**: 2026-12-10
+- **Issue**: The Group Mapping graphical DN browser remained on `Loading...` after auto-expanding the domain root and could block while expanding large directories.
+- **Root Cause**: Domain auto-expansion ran before `itemExpanded` was connected, so the loader was not invoked initially. Once connected, each expansion performed a synchronous `SUBTREE` search instead of loading the next hierarchy level. The shared DN browser also imported nonexistent `ldap3.ONELEVEL`, preventing it from loading.
+- **Solution**: Connect expansion handlers before auto-expanding the root, use ldap3 `LEVEL` queries in both browsers, and surface expansion errors with a retry node. Added regression tests covering automatic root loading, one-level searches, and visible retryable errors.
+- **Files Affected**: `ui/group_transfer.py`, `ui/ldap_browser.py`, `ui/main_window.py`, `tests/test_ldap_browser.py`, `README.md`, `Docs/DN_BROWSER_SUBTREE_SCOPE.md`, `Docs/APP_CHANGES_FOR_MIGRATION.md`
+- **Prevention**: Wire tree signals before programmatic expansion. Keep lazy tree queries one level deep and use only constants exported by the installed ldap3 package. Import-test UI modules rather than relying on `py_compile` alone.
+- **Verification**: Two focused Qt/browser tests, three LDAP wizard tests, and 23 group-transfer tests passed with offscreen Qt. The real read-only pollicove.net Group Mapping browser expanded the domain to eight OUs and every first-level OU, including six child OUs under `OU=Corporate`; all placeholders were replaced and no directory writes occurred.
+- **Status**: RESOLVED (2026-12-10)
+
+- **Date**: 2026-12-10
+- **Issue**: LDAP Directory to CSV group export failed with `Incomplete LDAP search under dc=pollicove,dc=net: success` when searching an Active Directory domain root.
+- **Root Cause**: `search()` treated every `searchResRef` response as a failure, even with LDAP result code 0. AD returned 64 valid domain groups plus referrals to `ForestDnsZones`, `DomainDnsZones`, and `Configuration` partitions. Referrals are normal and do not make the requested naming-context results incomplete.
+- **Solution**: Raise incomplete-result errors only for nonzero LDAP result codes; continue filtering responses to `searchResEntry` items so referrals are not exported as groups. Preserved nonzero-result and repeated-cookie failures and added paged-search/referral regression tests. Updated in-app help and README to explain domain-root versus intentionally narrowed OU searches.
+- **Files Affected**: `api/ldap_groups.py`, `tests/test_group_transfer.py`, `ui/main_window.py`, `README.md`, `Docs/APP_CHANGES_FOR_MIGRATION.md`
+- **Prevention**: Treat LDAP entries, continuation references, and result status independently. Test AD domain-root searches containing successful referrals and confirm genuine size-limit/error results still fail. Do not recommend a deeper base DN merely to suppress valid referrals, because that narrows the exported groups.
+- **Verification**: Two focused regression tests and the other 24 functional group-transfer tests passed. The real `directory_group_names()` path returned all 64 groups over LDAPS from `DC=pollicove,DC=net` without directory writes.
+- **Status**: RESOLVED (2026-12-10)
 
 - **Date**: 2026-04-15
 - **Issue**: Database export failed with `pymysql.err.OperationalError: (1054, "Unknown column 'lifecycle_status' in 'INSERT INTO'")`. Export tried to insert data into columns that didn't exist in the target table.

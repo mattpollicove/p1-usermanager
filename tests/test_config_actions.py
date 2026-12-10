@@ -3,9 +3,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
-from ui.main_window import MainWindow
+from ui.dialogs import LDAPConnectionsManager
+from ui.main_window import IS_MACOS, MainWindow
 from ui.themes import ThemeManager
 
 
@@ -51,6 +52,94 @@ class ConfigurationActionTests(unittest.TestCase):
         with patch.object(self.window, "test_credentials") as test_credentials:
             self.window.config_action_execute_btn.click()
             test_credentials.assert_called_once_with()
+
+    def test_ldap_connections_survive_profile_column_migration_and_manager(self):
+        connection = {"host": "directory.example", "password": "test-secret"}
+        cfg = {
+            "profile": {"env_id": "environment"},
+            "ldap_connections": {
+                "directory": connection.copy(),
+                "columns": self.window.default_columns.copy(),
+            },
+            "db_connections": {"database": {"host": "db.example"}},
+            "__meta__": {"theme": "light"},
+        }
+        self.window._write_config(cfg)
+
+        with patch.object(self.window, "load_selected_profile"):
+            self.window.load_profiles_from_disk(skip_connect=True)
+            self.window.load_profiles_from_disk(skip_connect=True)
+
+        saved = self.window._read_config()
+        self.assertEqual(saved["ldap_connections"], {"directory": connection})
+        self.assertEqual(saved["db_connections"], cfg["db_connections"])
+        self.assertEqual(saved["__meta__"], cfg["__meta__"])
+        self.assertEqual(saved["profile"]["columns"], self.window.default_columns)
+        self.assertEqual(
+            [self.window.profile_list.itemText(i) for i in range(self.window.profile_list.count())],
+            ["profile"],
+        )
+
+        def close_manager(dialog):
+            self.assertEqual(dialog.list_widget.count(), 1)
+            self.assertEqual(dialog.list_widget.item(0).text(), "directory")
+            return QtWidgets.QDialog.DialogCode.Rejected
+
+        with patch.object(LDAPConnectionsManager, "exec", new=close_manager), \
+             patch.object(QtWidgets.QMessageBox, "critical") as critical:
+            self.window.manage_ldap_connections()
+            critical.assert_not_called()
+        self.assertEqual(self.window._read_config()["ldap_connections"], {"directory": connection})
+
+    def test_column_migration_preserves_unexpected_ldap_data(self):
+        for value in (["custom"], {"host": "directory.example"}):
+            with self.subTest(value=value):
+                cfg = {"ldap_connections": {"columns": value}}
+                self.window._migrate_profiles_columns(cfg)
+                self.assertEqual(cfg["ldap_connections"]["columns"], value)
+
+    def test_manager_reports_unexpected_ldap_data_without_modifying_it(self):
+        cfg = {"ldap_connections": {"invalid": ["unexpected"]}}
+        self.window._write_config(cfg)
+        with patch.object(QtWidgets.QMessageBox, "critical") as critical:
+            self.window.manage_ldap_connections()
+        self.assertIn("Invalid saved LDAP connection data for: invalid", critical.call_args.args[2])
+        self.assertEqual(self.window._read_config(), cfg)
+
+    def test_preferences_menu_action_opens_preferences_dialog(self):
+        dialog_titles = []
+
+        def capture_dialog(dialog):
+            dialog_titles.append(dialog.windowTitle())
+            return QtWidgets.QDialog.DialogCode.Rejected
+
+        with patch.object(QtWidgets.QDialog, "exec", new=capture_dialog), \
+             patch.object(self.window, "_show_text_help_dialog") as show_help:
+            actions = [self.window.preferences_action]
+            self.assertEqual(
+                self.window.preferences_action.menuRole(),
+                QtGui.QAction.MenuRole.NoRole,
+            )
+            if IS_MACOS:
+                self.assertIn(
+                    self.window.preferences_action,
+                    self.window.settings_menu.actions(),
+                )
+            for action in actions:
+                action.trigger()
+
+        self.assertEqual(dialog_titles, ["Preferences"] * len(actions))
+        show_help.assert_not_called()
+
+    def test_configuration_help_is_not_moved_to_application_menu(self):
+        action = next(
+            action for action in self.window.findChildren(QtGui.QAction)
+            if action.text() == "Configuration Help"
+        )
+        self.assertEqual(action.menuRole(), QtGui.QAction.MenuRole.NoRole)
+        with patch.object(self.window, "_show_text_help_dialog") as show_help:
+            action.trigger()
+        self.assertEqual(show_help.call_args.args[0], "Configuration Help")
 
     def test_selected_theme_is_persisted_and_dark_toggle_still_works(self):
         def accept_blue_theme(dialog):
@@ -384,47 +473,78 @@ class ConfigurationActionTests(unittest.TestCase):
             self.window._read_config()["__meta__"],
         )
 
-    def test_group_upload_and_download_actions_use_pingone_csv_transfers(self):
-        upload = self.window.btn_import_groups_csv
-        download = self.window.btn_export_groups_csv
-        self.assertEqual(upload.text(), "Upload Groups")
-        self.assertIn("Import", upload.toolTip())
-        self.assertEqual(download.text(), "Download Groups")
-        self.assertIn("Export", download.toolTip())
+    def test_group_transfer_menus_route_to_existing_flows(self):
+        self.assertEqual(self.window.btn_import_groups.text(), "Import Groups")
+        self.assertEqual(self.window.btn_export_groups.text(), "Export Groups")
+        import_menu = self.window.btn_import_groups.menu()
+        export_menu = self.window.btn_export_groups.menu()
+        self.assertEqual(
+            [action.text() for action in import_menu.actions()],
+            ["CSV file to PingOne", "LDAP directory to PingOne", "CSV file to LDAP directory"],
+        )
+        self.assertEqual(
+            [action.text() for action in export_menu.actions()],
+            ["PingOne to CSV file", "PingOne to LDAP directory", "LDAP directory to CSV file"],
+        )
 
-        upload.setEnabled(True)
-        download.setEnabled(True)
+        self.window.env_id.setText("environment")
+        self.window.cl_id.setText("client")
+        self.window.cl_sec.setText("secret")
+        self.window._update_groups_tab_state()
         with patch.object(self.window, "_open_group_transfer") as transfer:
-            upload.click()
-            transfer.assert_called_once_with(True, "CSV")
-
-            transfer.reset_mock()
-            download.click()
-            transfer.assert_called_once_with(False, "CSV")
-
-    def test_ldap_group_export_action_uses_ldap_export_flow(self):
-        button = self.window.btn_export_groups_from_ldap
-        self.assertEqual(button.text(), "Export Groups from LDAP")
-        self.assertIn("CSV", button.toolTip())
+            for action, expected in (
+                (self.window.import_groups_csv_pingone_action, (True, "CSV")),
+                (self.window.import_groups_ldap_pingone_action, (True, "LDAP")),
+                (self.window.export_groups_pingone_csv_action, (False, "CSV")),
+                (self.window.export_groups_pingone_ldap_action, (False, "LDAP")),
+            ):
+                with self.subTest(route=action.text()):
+                    transfer.reset_mock()
+                    action.trigger()
+                    transfer.assert_called_once_with(*expected)
 
         with patch.object(self.window, "_export_groups_from_ldap") as export_groups:
-            button.click()
+            self.window.export_groups_ldap_csv_action.trigger()
             export_groups.assert_called_once_with()
+        with patch.object(self.window, "_import_groups_to_ldap") as import_groups:
+            self.window.import_groups_csv_ldap_action.trigger()
+            import_groups.assert_called_once_with()
 
-    def test_ldap_group_import_action_uses_ldap_import_flow_without_pingone_auth(self):
-        button = self.window.btn_import_groups_to_ldap
-        self.assertEqual(button.text(), "Import Groups to LDAP")
-        self.assertIn("CSV", button.toolTip())
-
+    def test_group_transfer_menus_keep_ldap_only_routes_available(self):
         self.window.env_id.clear()
         self.window.cl_id.clear()
         self.window.cl_sec.clear()
         self.window._update_groups_tab_state()
-        self.assertTrue(button.isEnabled())
+        self.assertTrue(self.window.btn_import_groups.isEnabled())
+        self.assertTrue(self.window.btn_export_groups.isEnabled())
+        for action in (
+            self.window.import_groups_csv_pingone_action,
+            self.window.import_groups_ldap_pingone_action,
+            self.window.export_groups_pingone_csv_action,
+            self.window.export_groups_pingone_ldap_action,
+        ):
+            self.assertFalse(action.isEnabled(), action.text())
+        self.assertTrue(self.window.import_groups_csv_ldap_action.isEnabled())
+        self.assertTrue(self.window.export_groups_ldap_csv_action.isEnabled())
 
-        with patch.object(self.window, "_import_groups_to_ldap") as import_groups:
-            button.click()
-            import_groups.assert_called_once_with()
+        self.window.env_id.setText("environment")
+        self.window.cl_id.setText("client")
+        self.window.cl_sec.setText("secret")
+        self.window._update_groups_tab_state()
+        self.assertTrue(self.window.import_groups_csv_pingone_action.isEnabled())
+        self.assertTrue(self.window.import_groups_ldap_pingone_action.isEnabled())
+        self.assertTrue(self.window.export_groups_pingone_csv_action.isEnabled())
+        self.assertTrue(self.window.export_groups_pingone_ldap_action.isEnabled())
+
+    def test_group_csv_template_is_available_in_groups_menu(self):
+        action = next(
+            action for action in self.window.findChildren(QtGui.QAction)
+            if action.text() == "Download CSV Template..."
+        )
+        self.assertEqual(action.parent().title(), "Groups")
+        with patch.object(self.window, "_save_group_csv_template") as save_template:
+            action.trigger()
+            save_template.assert_called_once_with()
 
 
 if __name__ == "__main__":

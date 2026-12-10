@@ -2,16 +2,18 @@ This README is generated based on the initial public release of the code except 
 I went for a basic UI with nothing too flashy just to establish the project. There are a lot of places I'd like to take this, but I'm also interrested to see what other 
 people would like to do with this application. The sky's the limit to be sure!
 
-PingOne UserManager (v0.864 - Alpha)
+PingOne UserManager (v0.865 - Alpha)
 
-⚠️ **Alpha Release**: Version 0.864 adds status bar improvements and group and membership CSV transfers. Please report issues or send requests—thank you!
+⚠️ **Alpha Release**: Version 0.865 improves LDAP group export and graphical DN browsing, profile handling, and group workflow navigation. Please report issues or send requests—thank you!
 
-**Version 0.864 Updates**:
-- Resizable status bar items with hide and restore controls
-- Persistent post-connection navigation preference
-- PingOne and LDAP group and direct membership CSV import and export
+**Version 0.865 Updates**:
 
-**Last updated:** 2026-12-07 20:58:33 EST (UTC-05:00)
+- Incremental graphical LDAP DN browsing with automatic domain expansion and retryable errors
+- LDAP Directory → CSV exports group names and DN keys only; successful AD referrals are handled correctly
+- Saved LDAP connections survive profile migration, and streamlined Group import/export actions leave LDAP-only workflows available without PingOne credentials
+- Improved macOS menu routing and screen-relative main-window and group-dialog sizing
+
+**Last updated:** 2026-12-10 10:50:22 EST (UTC-05:00)
 
 PingOne UserManager is a robust, cross-platform desktop application designed for IT administrators to manage PingOne identity environments. It simplifies complex administrative tasks like bulk user deletion, nested attribute editing, and environment synchronization through a clean, multi-threaded GUI.
 
@@ -154,6 +156,8 @@ Importing Users
 - Group CSV imports use typed rows and require nonempty, unique source headers. Map a source column to `record_type`; it need not have that name in the file. The full standard header is:
   `record_type,group_key,name,scope,description,external_id,child_key,parent_key,username,user_id,members`
 - Use `group` rows with a unique `group_key` and `name`, `nesting` rows with `child_key` and `parent_key`, and `membership` rows with `group_key` and `username` or `user_id`. Referenced users must already exist in PingOne.
+- LDAP Directory → CSV group export writes group rows only: each has the LDAP DN as its key and the group name. It does not export descriptions, members, or nesting; use the separate member operations for direct memberships. Keep the Active Directory domain root as the group base DN to include all domain groups; successful referrals to DNS or configuration partitions are ignored. Choose an OU-specific base only to intentionally narrow the export.
+- To choose a group or user search base graphically, click **Browse...** beside its DN field. The domain partition expands automatically and each entry loads one directory level at a time. Use **Show only Organizational Units** to limit the display to OUs. If a load fails, collapse and re-expand the entry to retry; its error remains visible below the tree.
 - Before importing, map source columns to group fields; each target may be mapped only once. The mapping can be remembered for the active profile.
 - Click `Download CSV Template` on the Groups page to save the standard header; add data rows before importing. A group's `members` cell accepts a JSON array of usernames, or a delimiter-separated list if a delimiter is specified.
 - Imports are additive by default. You can select existing groups for replacement of direct memberships and review the planned removals before applying them.

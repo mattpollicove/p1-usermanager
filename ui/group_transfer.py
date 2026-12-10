@@ -202,8 +202,7 @@ def _match_search_term(dn, search_term):
 def _browse_ldap_dn(parent, config, title="Select DN"):
     """Browse and select an LDAP DN from the directory tree with optional OU filtering."""
     from api import ldap_utils
-    import ldap3
-    from ldap3 import SUBTREE, LEVEL, BASE
+    from ldap3 import LEVEL, BASE
     
     dialog = QtWidgets.QDialog(parent)
     dialog.setWindowTitle(title)
@@ -296,12 +295,7 @@ def _browse_ldap_dn(parent, config, title="Select DN"):
                 else:
                     info_label.setText(f"Found {len(contexts)} directory suffix(es). Click to expand and browse.")
             
-            # Auto-expand domain partition on load and set as default selection
-            if domain_partition_item:
-                tree.expandItem(domain_partition_item)
-                tree.setCurrentItem(domain_partition_item)
-        
-        
+
         def expand_item(item):
             """Load child entries when a tree item is expanded."""
             dn = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
@@ -330,9 +324,9 @@ def _browse_ldap_dn(parent, config, title="Select DN"):
                         # Show all objects
                         search_filter = "(|(objectClass=*))"
                     
-                    # Search subtree to show full directory structure for selection
-                    # Limit to DNs only (no attributes needed for display)
-                    conn.search(dn, search_filter, search_scope=SUBTREE, 
+                    # Load one level at a time; a full subtree search can block
+                    # the UI on large directories and does not build a hierarchy.
+                    conn.search(dn, search_filter, search_scope=LEVEL,
                                attributes=['name', 'cn', 'objectClass'], size_limit=1000)
                     children = sorted(conn.entries, key=lambda e: str(e.entry_dn))
                     for entry in children:
@@ -355,8 +349,9 @@ def _browse_ldap_dn(parent, config, title="Select DN"):
                             # Retry the expansion
                             expand_item(item)
                         return
-                # For other errors, silently fail (item remains empty)
                 logger.debug(f"Error expanding LDAP tree item: {e}")
+                info_label.setText(f"Could not expand {dn}: {e}")
+                QtWidgets.QTreeWidgetItem(item, ["Could not load; collapse and expand to retry."])
         
         def on_filter_changed():
             """Refresh tree when filter checkbox is toggled."""
@@ -520,6 +515,12 @@ def _browse_ldap_dn(parent, config, title="Select DN"):
         tree.itemSelectionChanged.connect(on_selection_changed)
         tree.itemExpanded.connect(on_item_expanded)
 
+        # Auto-expand only after itemExpanded is connected, or the initial
+        # placeholder never invokes the loader.
+        if domain_partition_item:
+            tree.expandItem(domain_partition_item)
+            tree.setCurrentItem(domain_partition_item)
+
     except Exception as e:
         error_str = str(e)
         # Check if this is an SSL certificate error
@@ -566,6 +567,7 @@ def ldap_mapping(
     group_base_default=None,
     user_base_default=None,
     direct_only=False,
+    group_names_only=False,
 ):
     dialog = QtWidgets.QDialog(window)
     dialog.setWindowTitle("LDAP Group Mapping")
@@ -580,6 +582,7 @@ def ldap_mapping(
     mode.addItems([
         label for label, (_, attr) in profiles.items()
         if (importing or attr != "memberOf") and (not direct_only or attr != "memberOf")
+        and (not group_names_only or attr != "memberOf")
     ])
     schema_layout.addWidget(schema_label)
     schema_layout.addWidget(mode)
@@ -616,7 +619,8 @@ def ldap_mapping(
 
     group_base.textChanged.connect(update_group_dn_preview)
     update_group_dn_preview()
-    form.addRow("New group DN preview", group_dn_preview)
+    if not group_names_only:
+        form.addRow("New group DN preview", group_dn_preview)
     
     # User base DN with browse button
     user_base_layout = QtWidgets.QHBoxLayout()
@@ -626,7 +630,8 @@ def ldap_mapping(
     user_base_btn.setMaximumWidth(100)
     user_base_layout.addWidget(user_base)
     user_base_layout.addWidget(user_base_btn)
-    form.addRow("User base DN", user_base_layout)
+    if not group_names_only:
+        form.addRow("User base DN", user_base_layout)
     
     # Group class
     group_class = QtWidgets.QLineEdit()
@@ -638,13 +643,15 @@ def ldap_mapping(
     
     # Username attribute
     username = QtWidgets.QLineEdit()
-    form.addRow("User's username attribute", username)
+    if not group_names_only:
+        form.addRow("User's username attribute", username)
     
     # User filter (multi-line)
     user_filter = QtWidgets.QPlainTextEdit()
     user_filter.setMaximumHeight(80)
     user_filter.setPlaceholderText("e.g., (&(objectClass=user)(!(objectClass=computer)))")
-    form.addRow("User filter", user_filter)
+    if not group_names_only:
+        form.addRow("User filter", user_filter)
     
     # Optional: gidNumber for POSIX
     gid = QtWidgets.QSpinBox()
@@ -690,7 +697,10 @@ def ldap_mapping(
     mapping = mapping_class(group_base.text(), user_base.text(), group_class.text(),
                             profiles[mode.currentText()][1], username.text(), user_filter.toPlainText(),
                             group_filter.text(), gid.value())
-    mapping.validate()
+    if group_names_only:
+        mapping.validate_groups()
+    else:
+        mapping.validate()
     return mapping
 
 
@@ -713,14 +723,14 @@ def run_ldap_export(window):
             True,
             ldap_groups.PROFILES,
             ldap_groups.DirectoryMapping,
+            group_names_only=True,
         )
         if mapping is None:
             return
 
         def load(_):
             with ldap_groups.connect(config, allow_plaintext=True) as conn:
-                groups, users = ldap_groups.directory_entries(conn, mapping)
-                return ldap_groups.from_directory(groups, users, mapping)
+                return ldap_groups.directory_group_names(conn, mapping)
 
         data = background(window, title, load)
         if not data.groups:
@@ -741,8 +751,7 @@ def run_ldap_export(window):
         QtWidgets.QMessageBox.information(
             window,
             title,
-            f"Exported {len(data.groups)} groups, {len(data.members)} memberships, "
-            f"and {len(data.nesting)} nesting relationships to {path}.",
+            f"Exported {len(data.groups)} groups to {path}.",
         )
     except (ValueError, KeyError, OSError, RuntimeError, ImportError, csv.Error) as exc:
         QtWidgets.QMessageBox.critical(window, title, str(exc))

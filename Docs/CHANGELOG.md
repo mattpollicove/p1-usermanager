@@ -8,6 +8,27 @@ All notable changes to this project will be documented in this file.
 
 - Added project-level `CLAUDE.md` instructions so the approved development rules and pre-change checklist apply automatically to every Claude Code session in this repository.
 
+## [0.865] - 2026-12-10
+
+### Changed
+
+- LDAP Directory → CSV group export writes group definitions with DN keys and names only, without querying users or memberships.
+- Consolidated Group-tab import/export operations into source-to-destination menus and made the CSV template available in the Groups menu.
+- Main-window and legacy group-dialog sizing adapt to available screen space.
+- Preferences and Configuration Help now use explicit macOS menu roles to keep menu activation deterministic.
+
+### Fixed
+
+- Graphical LDAP DN browsers auto-expand correctly, load one level at a time, use the supported ldap3 `LEVEL` scope, and expose retryable load errors.
+- Successful Active Directory referrals to DNS and configuration partitions no longer abort domain-root LDAP group searches; nonzero LDAP results remain failures.
+- Saved LDAP and database connection settings are excluded from profile iteration and preserve their data during legacy column migration.
+- LDAP-only group workflows remain usable without PingOne credentials; legacy group dialogs create the required PingOne client explicitly.
+
+### Documentation
+
+- Updated application help and README for incremental DN selection, LDAP-only group-name export, referral behavior, and current menu paths.
+- Added focused DN browser, profile-migration, group-route, and LDAP search regression tests.
+
 ## [0.863] - 2026-11-29
 ### Added
 - Group CSV column mapping with optional per-profile mapping and a downloadable header template.

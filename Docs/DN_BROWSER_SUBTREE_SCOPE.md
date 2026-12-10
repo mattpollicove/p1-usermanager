@@ -1,107 +1,31 @@
-# DN Browser Search Scope Update - SUBTREE for Full Directory Browsing
+# DN Browser Incremental Search Scope
 
 ## Change Made
-Updated the DN browser to use **SUBTREE** search scope instead of ONELEVEL when browsing directory structure for group and user base DN selection.
 
-## What This Means
+The group-mapping DN browser now uses ldap3 `LEVEL` search scope instead of `SUBTREE`. The shared DN browser uses the same behavior and the correct ldap3 constant (`LEVEL`, not the nonexistent `ONELEVEL`).
 
-### Before (ONELEVEL)
-- Could only see direct children of each DN
-- Had to expand multiple levels to drill down
-- More clicks needed to navigate
+This replaces the earlier full-subtree design: synchronous subtree searches could block the UI on large directories, and all descendants were inserted below one node rather than assembled into a navigable hierarchy.
 
-### After (SUBTREE)
-- Can see entire subtree under each DN
-- Full directory structure visible
-- Faster navigation to desired DN
-- Size limit of 1000 entries prevents overwhelming results
+## Behavior
 
-## Technical Changes
+- The domain partition expands automatically after the `itemExpanded` handlers are connected.
+- Each expansion queries and displays only the selected DN's immediate children.
+- Expansion never queries the LDAP directory for a plain `Loading...` placeholder; placeholders have no DN data.
+- `Show only Organizational Units` restricts each level to OUs; unchecking it displays all object types.
+- Errors are shown below the tree, and the failed entry can be collapsed and expanded to retry.
+- Searches retain the existing 1,000-entry limit per level.
 
-**File:** `ui/group_transfer.py` - `_browse_ldap_dn()` function
+## Implementation
 
-**Change 1 - Proper Imports:**
-```python
-# Before
-from api import ldap_utils
-import ldap3
+Both `ui/group_transfer.py` and `ui/ldap_browser.py`:
 
-# After
-from api import ldap_utils
-import ldap3
-from ldap3 import SUBTREE, LEVEL, BASE
-```
+1. Discover naming contexts with a root-DSE `BASE` query.
+2. Create root entries with placeholder children.
+3. Connect `itemExpanded` to the lazy loader before programmatic root expansion.
+4. Replace the selected node's placeholder with entries returned by a `LEVEL` query.
 
-**Change 2 - Root DSE Search (unchanged scope, improved constants):**
-```python
-conn.search("", "(objectClass=*)", search_scope=BASE, attributes=['*', '+'])
-```
+The shared implementation is also imported by the LDAP connection configuration dialogs. Both source-file variants must preserve this behavior.
 
-**Change 3 - Subtree Search (the main fix):**
-```python
-# Before
-conn.search(dn, "(|(objectClass=*))", search_scope=ldap3.ONELEVEL, 
-           attributes=['name', 'cn'])
+## Verification
 
-# After
-conn.search(dn, "(|(objectClass=*))", search_scope=SUBTREE, 
-           attributes=['name', 'cn'], size_limit=1000)
-```
-
-## Benefits
-✅ Users can see full directory structure under each node  
-✅ Faster navigation to desired group/user base DNs  
-✅ Better exploration of LDAP directory structure  
-✅ Size limit (1000 entries) prevents performance issues  
-✅ Works with all LDAP server types (AD, OpenLDAP, 389DS, etc.)  
-
-## Performance Considerations
-
-### Size Limit
-- Set to 1000 entries per expansion
-- Prevents overwhelming large subtrees
-- If a subtree has >1000 entries, user can manually type DN or start from a more specific level
-
-### Lazy Loading
-- Only loads entries when user clicks to expand
-- Background loads don't block UI
-- Multiple connections opened as needed (acceptable for browsing operations)
-
-### Memory
-- Minimal impact (tree stores DN strings)
-- Old placeholders removed when expanded
-- Lazy loading keeps memory footprint low
-
-## Search Scope Explanation
-
-| Scope | Behavior | Use Case |
-|-------|----------|----------|
-| BASE | Only the specified DN | Root DSE queries only |
-| LEVEL | Only direct children (1 level down) | Navigation hierarchy |
-| SUBTREE | Entire tree under specified DN | Full directory exploration |
-
-For base DN selection, SUBTREE is ideal because:
-- Users want to see the full structure
-- They need to find the right container for groups or users
-- Subtree search helps them navigate to `CN=Users` or `OU=Users` containers
-
-## Testing Checklist
-- [x] Code compiles without errors
-- [x] Import statements correct
-- [x] Constants properly imported from ldap3
-- [x] SUBTREE searches use correct constant
-- [x] Size limit set to 1000
-- [x] App starts successfully
-
-## Next Steps
-The browser is now ready for use with SUBTREE scope. When users expand directory nodes:
-1. All entries under that node appear (up to 1000)
-2. Each entry can be expanded to see its children
-3. Full directory navigation becomes possible
-4. Users can select any DN as group/user base DN
-
-## Notes
-- SUBTREE scope is more intensive than ONELEVEL
-- Size limit prevents performance issues
-- If directory is very large, manual DN entry still supported
-- All LDAP servers support SUBTREE scope (it's standard LDAP)
+`tests/test_ldap_browser.py` verifies for both browsers that initial domain expansion loads children with `LEVEL`, not a full-subtree query. It also verifies visible and retryable expansion failures for the group-mapping browser.

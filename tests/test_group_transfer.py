@@ -24,7 +24,7 @@ from api.group_transfer import (
     write_members_csv,
 )
 from api.pingone_groups import PingOneGroups
-from ui.group_transfer import run_ldap_export, run_ldap_import, run_pingone_members
+from ui.group_transfer import ldap_mapping, run_ldap_export, run_ldap_import, run_pingone_members
 
 
 class Directory:
@@ -224,6 +224,40 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
                              {Membership(group["dn"], "alex")})
         with self.assertRaisesRegex(ValueError, "incomplete"):
             ldap_groups.values({"dn": "cn=G", "attributes": {"member;range=0-5": []}}, "member")
+
+    def test_successful_ldap_referrals_do_not_abort_paged_search(self):
+        pages = iter([
+            (
+                [
+                    {"type": "searchResEntry", "dn": "cn=One,dc=test", "attributes": {"cn": ["One"]}},
+                    {"type": "searchResRef", "uri": ["ldaps://other.test/dc=other"]},
+                ],
+                {"result": 0, "description": "success", "controls": {
+                    ldap_groups.PAGING: {"value": {"cookie": b"next"}},
+                }},
+            ),
+            (
+                [{"type": "searchResEntry", "dn": "cn=Two,dc=test", "attributes": {"cn": ["Two"]}}],
+                {"result": 0, "description": "success", "controls": {}},
+            ),
+        ])
+        conn = Mock()
+
+        def next_page(*_args, **_kwargs):
+            conn.response, conn.result = next(pages)
+
+        conn.search.side_effect = next_page
+        entries = ldap_groups.search(conn, "dc=test", "(objectClass=group)", ["cn"])
+        self.assertEqual([entry["dn"] for entry in entries], ["cn=One,dc=test", "cn=Two,dc=test"])
+        self.assertEqual(conn.search.call_count, 2)
+
+    def test_ldap_search_errors_remain_failures_with_successful_referrals_ignored(self):
+        conn = Mock(
+            response=[{"type": "searchResRef", "uri": ["ldaps://other.test/dc=other"]}],
+            result={"result": 4, "description": "size limit exceeded"},
+        )
+        with self.assertRaisesRegex(ValueError, "Incomplete LDAP search.*size limit exceeded"):
+            ldap_groups.search(conn, "dc=test", "(objectClass=group)", ["cn"])
 
     def test_ldap_export_round_trip_and_unsupported_nesting_blocks(self):
         conn = Connection(Server("mock-directory"), client_strategy=MOCK_SYNC)
@@ -493,7 +527,7 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(exported.members, {Membership(group_dn, "bob")})
 
 
-    def test_ldap_file_export_writes_group_details_and_members(self):
+    async def test_ldap_file_export_writes_only_group_names_for_pingone(self):
         config = {
             "host": "directory.example",
             "port": 389,
@@ -511,29 +545,25 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
             "(objectClass=person)",
         )
         group_dn = "cn=Engineering,ou=groups,dc=example"
-        user_dn = "uid=alice,ou=users,dc=example"
         groups = [{
             "dn": group_dn,
             "attributes": {
                 "cn": ["Engineering"],
                 "description": ["Engineering team"],
-                "member": [user_dn],
+                "member": ["uid=missing,ou=users,dc=example"],
             },
-        }]
-        users = [{
-            "dn": user_dn,
-            "attributes": {"uid": ["alice"]},
         }]
         window = Mock()
         window._choose_ldap_connection.return_value = ("test", {"test": config})
+        connection = object()
 
         with tempfile.TemporaryDirectory() as directory:
-            path = f"{directory}\\ldap-groups.csv"
-            with patch("ui.group_transfer.ldap_mapping", return_value=mapping), \
+            path = f"{directory}/ldap-groups.csv"
+            with patch("ui.group_transfer.ldap_mapping", return_value=mapping) as mapping_dialog, \
                  patch("ui.group_transfer.background",
                        side_effect=lambda _window, _title, work: work(None)), \
-                 patch("api.ldap_groups.connect", return_value=nullcontext(object())) as connect, \
-                 patch("api.ldap_groups.directory_entries", return_value=(groups, users)), \
+                 patch("api.ldap_groups.connect", return_value=nullcontext(connection)) as connect, \
+                 patch("api.ldap_groups.search", return_value=groups) as search, \
                  patch("ui.group_transfer.QtWidgets.QMessageBox.warning",
                        return_value=QtWidgets.QMessageBox.StandardButton.Yes) as warning, \
                  patch("ui.group_transfer.QtWidgets.QFileDialog.getSaveFileName",
@@ -543,17 +573,51 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
                 run_ldap_export(window)
 
             connect.assert_called_once_with(config, allow_plaintext=True)
+            self.assertTrue(mapping_dialog.call_args.kwargs["group_names_only"])
+            search.assert_called_once_with(connection, mapping.group_base, "(objectClass=group)", ["cn"])
             warning.assert_called_once()
             critical.assert_not_called()
             information.assert_called_once()
-            self.assertIn("Exported 1 groups, 1 memberships", information.call_args.args[2])
+            self.assertIn("Exported 1 groups", information.call_args.args[2])
             with open(path, newline="", encoding="utf-8") as file:
                 exported = read_csv(file)
+            with open(path, newline="", encoding="utf-8") as file:
+                rows = list(csv.DictReader(file))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(
+                {key: value for key, value in rows[0].items() if value},
+                {"record_type": "group", "group_key": group_dn, "name": "Engineering"},
+            )
         self.assertEqual(
             exported.groups[group_dn],
-            Group(group_dn, "Engineering", description="Engineering team"),
+            Group(group_dn, "Engineering"),
         )
-        self.assertEqual(exported.members, {Membership(group_dn, "alice")})
+        self.assertFalse(exported.members)
+        self.assertFalse(exported.nesting)
+        plan = await preflight(Directory(), exported, default_scope="environment")
+        self.assertEqual([group.key for group in plan.create], [group_dn])
+        self.assertFalse(plan.add)
+        self.assertFalse(plan.nest)
+
+    def test_group_name_search_validates_only_group_settings(self):
+        mapping = ldap_groups.DirectoryMapping(
+            "ou=groups,dc=example", "", "group", "", "", "",
+            group_filter="(cn=Engineering)",
+        )
+        conn = object()
+        with patch("api.ldap_groups.search", return_value=[
+            {"dn": "cn=Engineering,ou=groups,dc=example", "attributes": {"cn": ["Engineering"]}}
+        ]) as search:
+            data = ldap_groups.directory_group_names(conn, mapping)
+        search.assert_called_once_with(
+            conn, mapping.group_base, "(&(objectClass=group)(cn=Engineering))", ["cn"]
+        )
+        self.assertEqual(len(data.groups), 1)
+        with patch("api.ldap_groups.search", return_value=[
+            {"dn": "cn=Bad,ou=groups,dc=example", "attributes": {"cn": []}}
+        ]):
+            with self.assertRaisesRegex(ValueError, "Expected one cn"):
+                ldap_groups.directory_group_names(conn, mapping)
 
     def test_plain_ldap_export_requires_confirmation_and_migration_stays_protected(self):
         config = {
@@ -622,7 +686,7 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
              patch("ui.group_transfer.background",
                    side_effect=lambda _window, _title, work: work(None)), \
              patch("api.ldap_groups.connect", return_value=nullcontext(object())), \
-             patch("api.ldap_groups.directory_entries", return_value=([], [])), \
+             patch("api.ldap_groups.directory_group_names", return_value=Transfer()), \
              patch("ui.group_transfer.QtWidgets.QMessageBox.information") as information, \
              patch("ui.group_transfer.QtWidgets.QFileDialog.getSaveFileName") as save_dialog:
             run_ldap_export(window)
@@ -745,6 +809,27 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GroupTransferUiTests(unittest.TestCase):
+    def test_group_names_mapping_only_shows_group_search_fields(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        labels = []
+
+        def accept(dialog):
+            labels.extend(label.text() for label in dialog.findChildren(QtWidgets.QLabel))
+            return QtWidgets.QDialog.DialogCode.Accepted
+
+        with patch.object(QtWidgets.QDialog, "exec", new=accept):
+            mapping = ldap_mapping(
+                None, {"base_dn": "dc=example"}, True, ldap_groups.PROFILES,
+                ldap_groups.DirectoryMapping, group_names_only=True,
+            )
+        self.assertIsNotNone(app)
+        self.assertEqual(mapping.group_base, "dc=example")
+        self.assertIn("Group base DN", labels)
+        self.assertIn("Group object class", labels)
+        self.assertNotIn("User base DN", labels)
+        self.assertNotIn("User filter", labels)
+        self.assertNotIn("New group DN preview", labels)
+
     def test_pingone_member_import_runs_membership_only_csv(self):
         api = Directory()
         window = Mock()

@@ -1,7 +1,7 @@
 # PingOne UserManager - Development Specification
 
-**Version:** 0.864 (Alpha)
-**Last Updated:** December 8, 2026
+**Version:** 0.865 (Alpha)
+**Last Updated:** December 10, 2026
 **Status:** Active Development  
 **Focus Area:** LDAP Certificate Management & Group Transfer
 
@@ -975,6 +975,15 @@ app = BUNDLE(exe, name='UserManager.app', icon='icon.icns')
 
 ## 14. Version History
 
+### v0.865 (December 10, 2026)
+
+- Fixed graphical LDAP DN selection with connected initial expansion, one-level ldap3 `LEVEL` searches, supported constants, and visible retryable load errors
+- Limited LDAP Directory → CSV export to group names and DN keys, with group-only mapping validation, while preserving all domain-root groups when AD returns successful referrals
+- Consolidated Group-tab import/export buttons into direction-specific menus while leaving LDAP-only workflows enabled without PingOne credentials
+- Preserved global LDAP/database connection data during profile iteration and legacy column migration
+- Normalized macOS Preferences/Configuration Help menu roles and improved adaptive main-window and legacy group-dialog sizing
+- Added focused tests for DN navigation and errors, profile migration, menu routing, and LDAP group search behavior; real read-only AD navigation and group export were verified
+
 ### v0.864 (December 8, 2026)
 
 - Added project-level `CLAUDE.md` to load the approved development rules and pre-change checklist automatically in Claude Code sessions
@@ -1027,6 +1036,7 @@ app = BUNDLE(exe, name='UserManager.app', icon='icon.icns')
 
 - **Scope:** Use the **Groups** menu to migrate static groups, nesting, and direct user memberships between PingOne and CSV or LDAP. Scheduled synchronization and the other roadmap items below are out of scope.
 - **Member-only transfer:** Provide separate CSV import/export actions that transfer direct user memberships without creating or changing group definitions or nesting. PingOne membership rows use existing group IDs; LDAP membership rows use existing group DNs. Preflight rejects missing or ambiguous target groups and users.
+- **LDAP Directory → CSV group export:** Export only group names in typed group rows, using LDAP DNs as unique keys. Do not query or export users, memberships, descriptions, or nesting.
 - Treat PingOne groups and memberships as a separate workflow from user attribute mapping.
 - Stage three record types before making API changes:
   - Group records, identified by a stable source key and carrying name, description, and scope/population.
