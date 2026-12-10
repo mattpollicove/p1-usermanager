@@ -13,7 +13,7 @@ PingOne UserManager (v0.865 - Alpha)
 - Saved LDAP connections survive profile migration, and streamlined Group import/export actions leave LDAP-only workflows available without PingOne credentials
 - Improved macOS menu routing and screen-relative main-window and group-dialog sizing
 
-**Last updated:** 2026-12-10 10:50:22 EST (UTC-05:00)
+**Last updated:** 2026-12-10 14:10:24 EST EST (UTC-05:00)
 
 PingOne UserManager is a robust, cross-platform desktop application designed for IT administrators to manage PingOne identity environments. It simplifies complex administrative tasks like bulk user deletion, nested attribute editing, and environment synchronization through a clean, multi-threaded GUI.
 
@@ -159,7 +159,9 @@ Importing Users
 - LDAP Directory → CSV group export writes group rows only: each has the LDAP DN as its key and the group name. It does not export descriptions, members, or nesting; use the separate member operations for direct memberships. Keep the Active Directory domain root as the group base DN to include all domain groups; successful referrals to DNS or configuration partitions are ignored. Choose an OU-specific base only to intentionally narrow the export.
 - To choose a group or user search base graphically, click **Browse...** beside its DN field. The domain partition expands automatically and each entry loads one directory level at a time. Use **Show only Organizational Units** to limit the display to OUs. If a load fails, collapse and re-expand the entry to retry; its error remains visible below the tree.
 - Before importing, map source columns to group fields; each target may be mapped only once. The mapping can be remembered for the active profile.
-- Click `Download CSV Template` on the Groups page to save the standard header; add data rows before importing. A group's `members` cell accepts a JSON array of usernames, or a delimiter-separated list if a delimiter is specified.
+- Both CSV and LDAP group imports share the same normalized hierarchy plan. **Import Review** lists new groups parent-first, with hierarchy depth, parent→child relationships, and resolved PingOne population. **Create Groups** creates all group shells in that order before nesting groups and adding direct users. Circular references and missing parents stop the import before writes; planning errors appear in the review and `connection_errors.log`, which also records population/review decisions and sanitized group API method/path/status responses without authorization headers or payload bodies.
+- Click `Download CSV Template` on the Groups page to save the standard header; add data rows before importing. A group's `members` cell normally contains a JSON array such as `["alice","bob"]`; leave the delimiter prompt blank for this application-export format. For third-party cells such as `alice;bob`, enter `;` instead—not the CSV column comma—and use a backslash to escape a literal delimiter.
+- For source groups without a population assignment, the selector preselects **Environment-wide (no population)** in the current PingOne environment. This is recommended for LDAP imports. Choose a named PingOne population only for population-specific groups: their users must belong there and nesting must be compatible. This is population assignment, not access permissions, and can be changed later in PingOne if needed. Explicit source scopes are preserved; conflicting existing groups are not modified.
 - Imports are additive by default. You can select existing groups for replacement of direct memberships and review the planned removals before applying them.
 
 For example, this defines a group and adds an existing user:

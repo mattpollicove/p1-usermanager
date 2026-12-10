@@ -22,6 +22,7 @@ This file tracks issues that have been encountered and resolved. When making cod
 - **Root Cause**: Under investigation. The faulthandler trace ends in Qt `QPushButton`/`QObject` destruction after Python has exited the test; the LDAP search tests and remaining 24 functional tests exit normally.
 - **Solution**: Pending. Keep this UI test-lifecycle issue separate from LDAP behavior; reproduce it independently with `QT_QPA_PLATFORM=offscreen venv/bin/python -X faulthandler -m unittest tests.test_group_transfer.GroupTransferUiTests.test_group_names_mapping_only_shows_group_search_fields`.
 - **Files Affected**: `tests/test_group_transfer.py` (`GroupTransferUiTests`)
+- **Additional Observation (2026-12-10)**: An isolated `-I` Qt smoke harness also segfaulted while connecting `DatabaseMappingDialog.auto_filter_links_cb.stateChanged` in a native PySide6 metaobject call. This is separate from a stable post-population repro and is being tracked with the Qt lifecycle investigation; final workflow tests bypass that unrelated widget constructor.
 - **Prevention**: Check Qt dialog, child-widget, and application lifetimes in UI tests; require both test success and a clean process exit before considering UI tests fully verified.
 - **Status**: ACTIVE (2026-12-10)
 
@@ -34,6 +35,34 @@ This file tracks issues that have been encountered and resolved. When making cod
 - **Status**: ACTIVE (2026-12-10)
 
 ### Resolved
+
+- **Date**: 2026-12-10
+- **Issue**: CSV group imports silently returned to the Groups tab after population confirmation. No Import Review appeared and `mattp` remained at zero groups.
+- **Root Cause**: `replacement_selection()` stored source groups in `groups`, then replaced that variable with a `QListWidget`, and finally called `groups.items()` on the widget. The resulting `TypeError` required the widget's distinct `items(QMimeData)` argument. It was not included in the import action's caught exception types and was swallowed by Qt's invocation of the clicked action. Instrumented logs stopped immediately after `QDialog` construction, exactly before this loop.
+- **Solution**: Preserve source records in `source_groups`, use a distinct widget variable, and iterate `source_groups.items()`. Catch and log unexpected Python exceptions at the outer group-import UI boundary, display a clear error, and add a regression test using the real dialog. Also log population/review decisions and sanitized PingOne method/path/status evidence so cancellations and writes are auditable.
+- **Files Affected**: `ui/group_transfer.py`, `api/pingone_groups.py`, `tests/test_group_hierarchy.py`
+- **Verification**: The exact `QListWidget.items()` error was reproduced before the fix. The fixed real dialog passed its regression, and the selected three-group CSV passed real replacement selection and reached Import Review via real Qt workers. The user subsequently confirmed the live import workflow worked end-to-end after the fix.
+- **Prevention**: Never shadow a source mapping/list with a widget of the same name. Test the real optional dialogs, not only a mocked return from the dialog helper. Catch and log unexpected exceptions at UI action boundaries while preserving more specific error handling in worker/API code.
+- **Status**: RESOLVED (2026-12-10)
+
+
+- **Date**: 2026-12-10
+- **Issue**: Group creation was alphabetically ordered rather than parent-first, review lacked hierarchy depth/population context, and preflight planning failures had no import-review-specific presentation.
+- **Root Cause**: `resolve_groups()` returned sorted source insertion order and `preflight()` passed that list directly to `ImportPlan`. Although all creates preceded nesting and membership writes, no source-independent order/depth metadata was retained for review or second-pass ordering.
+- **Solution**: Added source-independent `normalized_hierarchy()` over CSV keys/LDAP DNs/typed references, stable parent-first creation/nesting, plan depths and hierarchy/population review lines, staged preflight/create/link/member progress, approval-consistent comparison, and a validation-only Import Review before writes.
+- **Files Affected**: `api/group_transfer.py`, `ui/group_transfer.py`, `tests/test_group_transfer.py`, `tests/test_group_hierarchy.py`, `ui/main_window.py`, `README.md`, `Docs/DEVELOPMENT_SPEC.md`, `Docs/APP_CHANGES_FOR_MIGRATION.md`
+- **Verification**: Six new tests cover a three-level LDAP-DN graph, parent-first create/nest execution and progress, cycle/missing-parent rejection, population-to-review flow, two-pass summary, and real Qt workers. All live verification was read-only with write methods blocked.
+- **Prevention**: Compute hierarchy order and depth once in the source-independent planner; preserve `(child, parent)` direction; use the same normalized preview during optimistic re-check and execution.
+- **Status**: RESOLVED (2026-12-10)
+
+- **Date**: 2026-12-10
+- **Issue**: Group import guidance described PingOne population selection generically as "scope," which could imply access management, and incorrectly said a group's population cannot be changed after creation.
+- **Root Cause**: Generic "scope" terminology was used instead of user-facing population language, and the development specification carried an outdated restriction on changing group population assignment.
+- **Solution**: Identify the selector as PingOne population assignment, explicitly distinguish it from access permissions, label the default "Environment-wide (no population)," and document that population can be changed later in PingOne. Preserve existing import conflict validation without modifying existing groups.
+- **Files Affected**: `ui/group_transfer.py`, `ui/main_window.py`, `tests/test_group_transfer.py`, `README.md`, `Docs/DEVELOPMENT_SPEC.md`, `Docs/APP_CHANGES_FOR_MIGRATION.md`
+- **Prevention**: Do not conflate population assignment with authorization/access scopes. Verify mutable PingOne object properties against current documented behavior before adding restrictions to UI guidance.
+- **Verification**: Updated regression test verifies the population terminology, environment-wide default, distinction from permissions, and later-edit guidance.
+- **Status**: RESOLVED (2026-12-10)
 
 - **Date**: 2026-12-10
 - **Issue**: The Group Mapping graphical DN browser remained on `Loading...` after auto-expanding the domain root and could block while expanding large directories.

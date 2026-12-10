@@ -5,6 +5,8 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
+from api.client import write_connection_log
+
 
 class PingOneGroups:
     def __init__(self, client, http):
@@ -22,6 +24,10 @@ class PingOneGroups:
             raise RuntimeError("Could not authenticate to the target PingOne environment.")
         try:
             response = await self.http.request(method, url, headers=self.client._get_auth_headers(token), **kwargs)
+            # Record request evidence without credentials, headers, or payload bodies.
+            write_connection_log(
+                f"PingOne group API {method} {target.path} -> HTTP {response.status_code}"
+            )
             response.raise_for_status()
             return response.json() if response.content else {}
         except httpx.HTTPStatusError as exc:

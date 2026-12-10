@@ -79,3 +79,20 @@ such changes are made. Each entry should include:
     - Root auto-expansion is connected after the loader signals are registered.
     - Failures appear below the tree and leave a collapse/re-expand retry node.
 - **Notes**: No platform-specific APIs changed. Mirror the ldap3 constant, Qt signal order, and one-level query behavior on other desktop targets.
+
+- **Date**: 2026-12-10
+- **Files changed**: `ui/group_transfer.py`, `ui/main_window.py`, `tests/test_group_transfer.py`, `README.md`
+- **Platforms affected**: macOS, Windows, Linux
+- **Description**: Added in-dialog guidance for group CSV multi-value cells and unscoped group imports.
+  - Both CSV import paths explain that member cells use JSON lists in application exports, so the delimiter should normally be blank; third-party delimited cells use a non-comma delimiter and backslash escaping.
+  - The fallback PingOne population selector preselects `Environment-wide (no population)` for the current PingOne environment and identifies population assignment—not access permissions—as the purpose. It explains membership, nesting compatibility, scope preservation, and the ability to change population later in PingOne.
+- **Notes**: Keep input controls, option order/default index, and guidance consistent across desktop platforms. The scope flow and semantic validation are unchanged.
+
+- **Date**: 2026-12-10
+- **Files changed**: `api/group_transfer.py`, `ui/group_transfer.py`, `ui/main_window.py`, `tests/test_group_transfer.py`, `tests/test_group_hierarchy.py`, `README.md`, `Docs/DEVELOPMENT_SPEC.md`, `Docs/CHANGELOG.md`, `Docs/pastissues.md`
+- **Platforms affected**: macOS, Windows, Linux
+- **Description**: Added source-independent hierarchy planning and explicit population-to-review progress for group imports.
+  - `normalized_hierarchy()` produces parent-first ordering and depths for CSV keys, LDAP DNs, PingOne IDs, or typed references. `ImportPlan` stores resolved groups/nesting and depth metadata and provides hierarchy/population review lines.
+  - Preflight reports inventory, population, hierarchy, and membership phases. Execution creates all shells parent-first, links hierarchy, then writes direct members, with stage feedback and read-back verification.
+  - Validation/API failures use a read-only Import Review and write a trace to `connection_errors.log`; invalid plans expose no creation action.
+- **Notes**: Preserve Python/Qt worker threading, source-key → PingOne-ID mapping, the `(child, parent)` tuple direction, the existing `/memberOfGroups` API direction, and population compatibility checks. Population selection, review decisions, cancellation points, and sanitized group API method/path/status calls are logged without credentials, authorization headers, or bodies. Preserve `source_groups` separately from the `QListWidget` named `groups`; calling widget `.items()` previously raised an uncaught `TypeError` immediately after population selection. Mocked writes and a read-only mattp review were verified; no live writes were permitted or executed.

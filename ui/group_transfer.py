@@ -3,11 +3,12 @@
 import asyncio
 import csv
 import logging
+import traceback
 
 import httpx
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from api.client import PingOneClient
+from api.client import PingOneClient, write_connection_log
 from api.group_transfer import (
     apply_import,
     export_pingone,
@@ -44,14 +45,61 @@ def review(window, title, heading, lines, action=None):
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Close).setDefault(True)
         buttons.accepted.connect(dialog.accept)
     layout.addWidget(buttons)
-    return dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+    write_connection_log(f"{title}: showing review; action={action or 'read-only/close'}")
+    accepted = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+    write_connection_log(f"{title}: review {'confirmed' if accepted else 'cancelled'}; action={action or 'none'}")
+    return accepted
+
+
+def _select_multi_value_delimiter(window, title):
+    """Ask how multiple usernames are represented in a mapped members column."""
+    return QtWidgets.QInputDialog.getText(
+        window,
+        title,
+        "How are multiple usernames stored in each 'members' cell?\n"
+        "Blank (recommended): JSON lists used by application exports, "
+        "such as [\"alice\",\"bob\"].\n"
+        "Enter ; for cells such as alice;bob. Do not use a comma—the "
+        "CSV column separator.\n"
+        "Use a backslash to escape a literal delimiter, such as alice\\;smith;bob.",
+    )
+
+
+def _select_group_scope(window, title, populations):
+    """Choose the fallback scope for groups without an explicit source scope."""
+    choices = {"Choose population assignment...": "", "Environment-wide (no population)": "environment"}
+    choices.update({f"{name} [{key}]": key for key, name in sorted(populations.items())})
+    choice, ok = QtWidgets.QInputDialog.getItem(
+        window,
+        title,
+        "Default PingOne population assignment for source groups without one:\n"
+        "Environment-wide (no population) is preselected for the current PingOne environment; "
+        "this is recommended for LDAP imports.\n"
+        "Choose a named PingOne population only for population-specific groups.\n"
+        "Users must belong to that population and nested groups must have compatible populations.\n"
+        "This is population assignment, not access permissions. Population can be changed later "
+        "in PingOne if needed.\n"
+        "Explicit source scopes are preserved; conflicting existing groups are not modified.",
+        list(choices),
+        current=1,
+        editable=False,
+    )
+    write_connection_log(f"Population selector returned ok={ok}; choice={choice or '<empty>'}")
+    if not ok:
+        return None
+    scope = choices[choice]
+    if not scope:
+        raise ValueError("Choose an explicit environment or population scope.")
+    return scope
 
 
 def replacement_selection(window, data, available_groups=None):
-    groups = data.groups if available_groups is None else available_groups
-    if not groups:
+    source_groups = data.groups if available_groups is None else available_groups
+    if not source_groups:
         return frozenset()
+    write_connection_log(f"Replacement selection: creating dialog for {len(source_groups)} source groups")
     dialog = QtWidgets.QDialog(window)
+    write_connection_log("Replacement selection: dialog constructed")
     dialog.setWindowTitle("Optional: Replace Direct Memberships")
     layout = QtWidgets.QVBoxLayout(dialog)
     hint = QtWidgets.QLabel(
@@ -62,7 +110,7 @@ def replacement_selection(window, data, available_groups=None):
     hint.setWordWrap(True)
     layout.addWidget(hint)
     groups = QtWidgets.QListWidget()
-    for key, group in sorted(groups.items()):
+    for key, group in sorted(source_groups.items()):
         if isinstance(group, dict):
             name = group.get("name", key)
             scope = (group.get("population") or {}).get("id") or "environment"
@@ -79,7 +127,10 @@ def replacement_selection(window, data, available_groups=None):
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
-    if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+    write_connection_log("Replacement selection: entering dialog event loop")
+    result = dialog.exec()
+    write_connection_log(f"Replacement selection: dialog returned {result}")
+    if result != QtWidgets.QDialog.DialogCode.Accepted:
         return None
     return frozenset(groups.item(i).data(QtCore.Qt.ItemDataRole.UserRole)
                      for i in range(groups.count())
@@ -809,11 +860,7 @@ def run_ldap_import(window):
         column_mapping = map_dialog.get_mapping()
         delimiter = ""
         if "members" in column_mapping.values():
-            delimiter, ok = QtWidgets.QInputDialog.getText(
-                window,
-                title,
-                "Multi-value delimiter (blank for JSON; use backslash to escape the delimiter):",
-            )
+            delimiter, ok = _select_multi_value_delimiter(window, title)
             if not ok:
                 return
 
@@ -1225,8 +1272,7 @@ def run_transfer(window, importing, source):
                 mapping = map_dialog.get_mapping()
                 delimiter = ""
                 if "members" in mapping.values():
-                    delimiter, ok = QtWidgets.QInputDialog.getText(
-                        window, title, "Multi-value delimiter (blank for JSON; use backslash to escape the delimiter):")
+                    delimiter, ok = _select_multi_value_delimiter(window, title)
                     if not ok:
                         return
                 if map_dialog.remember_mapping():
@@ -1246,49 +1292,96 @@ def run_transfer(window, importing, source):
                     with ldap_groups.connect(config) as conn:
                         groups, users = ldap_groups.directory_entries(conn, mapping)
                         return ldap_groups.from_directory(groups, users, mapping)
-            data = background(window, title, load)
+            data = background(
+                window, title, load,
+                status="Reading source groups and normalizing relationships...",
+            )
+            write_connection_log(
+                f"Group source normalized: {len(data.groups)} groups, "
+                f"{len(data.nesting)} nesting links, {len(data.members)} direct members"
+            )
             scope = ""
             if any(not group.scope for group in data.groups.values()):
-                populations = background(window, title, lambda _: ping(lambda api: api.populations()))
-                choices = {"Choose a target scope...": "", "Environment-wide": "environment"}
-                choices.update({f"{name} [{key}]": key for key, name in sorted(populations.items())})
-                choice, ok = QtWidgets.QInputDialog.getItem(window, title, "Scope for groups without one:",
-                                                             list(choices), editable=False)
-                if not ok:
+                populations = background(
+                    window, title, lambda _: ping(lambda api: api.populations()),
+                    status="Loading target PingOne populations...",
+                )
+                scope = _select_group_scope(window, title, populations)
+                if scope is None:
+                    write_connection_log("Group import cancelled during population selection.")
                     return
-                scope = choices[choice]
-                if not scope:
-                    raise ValueError("Choose an explicit environment or population scope.")
             if source == "LDAP" and mapping.membership == "memberOf":
                 # Backlinks are only available for the users returned by the source search.
                 replacement = frozenset()
             else:
+                write_connection_log(f"Calling replacement selection for source {source}")
                 replacement = replacement_selection(window, data)
+                write_connection_log("Replacement selection call returned")
             if replacement is None:
+                write_connection_log("Group import cancelled during replacement selection.")
                 return
-            plan = background(window, title, lambda _: ping(
-                lambda api: preflight(api, data, scope, replacement)))
+            write_connection_log("Group replacement selection completed; preparing Import Review.")
+            logger.info("Preparing group import review after population selection")
+            try:
+                plan = background(
+                    window, title,
+                    lambda progress: ping(lambda api: preflight(
+                        api, data, scope, replacement, progress=progress)),
+                    status="Validating parents, children, users, and target populations...",
+                )
+            except (ValueError, KeyError, OSError, RuntimeError, ImportError,
+                    csv.Error, UnicodeError) as exc:
+                logger.exception("Could not prepare group import review")
+                write_connection_log(
+                    f"Group import review failed for population selection in {env}: "
+                    f"{traceback.format_exc()}"
+                )
+                review(
+                    window, f"{title} — Import Review",
+                    "Import Review — Cannot Continue\n"
+                    "No PingOne groups, nesting links, or memberships were changed.",
+                    [
+                        str(exc),
+                        "Correct the source or population selection and retry.",
+                        "Diagnostic details were written to connection_errors.log.",
+                    ],
+                )
+                return
             operations = list(plan.operations())
-            preview = [plan.describe(item) for item in operations]
+            preview = plan.review_lines()
+            logger.info(
+                "Import review ready: %d groups to create, %d nesting links to add",
+                len(plan.create), len(plan.nest),
+            )
             if not operations:
                 review(window, title, f"No changes needed in PingOne environment {env}.", [])
                 return
+            review_action = ("Create Groups" if plan.create
+                             else "Apply hierarchy and members")
             if not review(window, title, f"Target PingOne environment: {env}\n"
+                          "Groups are shown in parent-first order. Group shells will all be created "
+                          "before hierarchy links and direct members are written.\n"
                           f"{len(plan.remove)} direct memberships will be removed. "
                           "The preview itself makes no changes.", preview,
-                          "Apply including removals" if plan.remove else "Apply changes"):
+                          review_action):
                 return
 
             async def write(api, progress):
-                current = await preflight(api, data, scope, replacement)
+                current = await preflight(
+                    api, data, scope, replacement, progress=progress,
+                )
                 if current != plan:
                     # The user or group inventory may have changed since preview.
                     if (current.resolved != plan.resolved or current.create != plan.create
-                            or [current.describe(op) for op in current.operations()] != preview):
+                            or current.review_lines() != preview):
                         raise ValueError("Target changed after preview. Run the import again to review the new plan.")
+                write_connection_log("Starting confirmed PingOne group creation/nesting apply pass.")
                 return await apply_import(api, current, progress)
 
-            completed, error = background(window, title, lambda progress: ping(lambda api: write(api, progress)))
+            completed, error = background(
+                window, title, lambda progress: ping(lambda api: write(api, progress)),
+                status="Creating groups parent-first, then linking hierarchy and members...",
+            )
         else:
             data = background(window, title, lambda _: ping(export_pingone))
             if source == "CSV":
@@ -1322,8 +1415,24 @@ def run_transfer(window, importing, source):
                     return ldap_groups.apply_export(conn, writes, mapping, progress)
 
             completed, error = background(window, title, ldap_write)
-        review(window, title, error or f"Verified {len(completed)} changes.",
+        if importing and not error:
+            summary = (
+                f"Created {len(plan.create)} groups; linked {len(plan.nest)} nesting relationships; "
+                f"added {len(plan.add)} direct members; removed {len(plan.remove)} direct members. "
+                "All writes were verified. Errors: 0."
+            )
+        else:
+            summary = error or f"Verified {len(completed)} changes."
+        review(window, title, summary,
                [*(["Rerun to reread the target and skip changes that already succeeded.", ""] if error else []),
                 *completed])
-    except (ValueError, KeyError, OSError, RuntimeError, ImportError, csv.Error) as exc:
-        QtWidgets.QMessageBox.critical(window, title, str(exc))
+    except Exception as exc:
+        # Qt can otherwise swallow unexpected Python exceptions raised by a
+        # clicked action, making the workflow appear to return without doing anything.
+        logger.exception("Group transfer failed during %s", title)
+        write_connection_log(f"Group transfer failed during {title}: {traceback.format_exc()}")
+        QtWidgets.QMessageBox.critical(
+            window, title,
+            f"{title} could not continue:\n{exc}\n"
+            "Diagnostic details were written to connection_errors.log.",
+        )

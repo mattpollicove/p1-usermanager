@@ -24,7 +24,14 @@ from api.group_transfer import (
     write_members_csv,
 )
 from api.pingone_groups import PingOneGroups
-from ui.group_transfer import ldap_mapping, run_ldap_export, run_ldap_import, run_pingone_members
+from ui.group_transfer import (
+    _select_group_scope,
+    _select_multi_value_delimiter,
+    ldap_mapping,
+    run_ldap_export,
+    run_ldap_import,
+    run_pingone_members,
+)
 
 
 class Directory:
@@ -185,6 +192,37 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, message):
                     read_csv(io.StringIO(csv_text))
+
+    def test_delimiter_guidance_and_scope_defaults_to_current_environment(self):
+        with patch.object(QtWidgets.QInputDialog, "getText", return_value=("", True)) as prompt:
+            delimiter = _select_multi_value_delimiter(None, "Import Groups (CSV)")
+        self.assertEqual(delimiter, ("", True))
+        guidance = prompt.call_args.args[2]
+        self.assertIn('application exports', guidance)
+        self.assertIn('["alice","bob"]', guidance)
+        self.assertIn('alice;bob', guidance)
+        self.assertIn('Do not use a comma', guidance)
+        self.assertIn('backslash', guidance)
+
+        with patch.object(
+            QtWidgets.QInputDialog,
+            "getItem",
+            return_value=("Environment-wide (no population)", True),
+        ) as prompt:
+            scope = _select_group_scope(None, "Import Groups (CSV)", {"population": "People"})
+        self.assertEqual(scope, "environment")
+        self.assertEqual(
+            prompt.call_args.args[3],
+            ["Choose population assignment...", "Environment-wide (no population)", "People [population]"],
+        )
+        self.assertEqual(prompt.call_args.kwargs["current"], 1)
+        self.assertFalse(prompt.call_args.kwargs["editable"])
+        guidance = prompt.call_args.args[2]
+        self.assertIn('current PingOne environment', guidance)
+        self.assertIn('recommended for LDAP imports', guidance)
+        self.assertIn('population assignment, not access permissions', guidance)
+        self.assertIn('Population can be changed later in PingOne', guidance)
+        self.assertIn('conflicting existing groups are not modified', guidance)
 
     def test_typed_csv_header_mapping(self):
         stream = io.StringIO(newline="")
@@ -561,7 +599,7 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
             path = f"{directory}/ldap-groups.csv"
             with patch("ui.group_transfer.ldap_mapping", return_value=mapping) as mapping_dialog, \
                  patch("ui.group_transfer.background",
-                       side_effect=lambda _window, _title, work: work(None)), \
+                       side_effect=lambda _window, _title, work, **_kwargs: work(None)), \
                  patch("api.ldap_groups.connect", return_value=nullcontext(connection)) as connect, \
                  patch("api.ldap_groups.search", return_value=groups) as search, \
                  patch("ui.group_transfer.QtWidgets.QMessageBox.warning",
@@ -684,7 +722,7 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("ui.group_transfer.ldap_mapping", return_value=mapping), \
              patch("ui.group_transfer.background",
-                   side_effect=lambda _window, _title, work: work(None)), \
+                   side_effect=lambda _window, _title, work, **_kwargs: work(None)), \
              patch("api.ldap_groups.connect", return_value=nullcontext(object())), \
              patch("api.ldap_groups.directory_group_names", return_value=Transfer()), \
              patch("ui.group_transfer.QtWidgets.QMessageBox.information") as information, \
@@ -776,7 +814,7 @@ class GroupTransferTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=[True, False],
             ) as review, patch(
                 "ui.group_transfer.background",
-                side_effect=lambda _window, _title, work: work(None),
+                side_effect=lambda _window, _title, work, **_kwargs: work(None),
             ), patch(
                 "api.ldap_groups.connect",
                 return_value=nullcontext(object()),
@@ -869,7 +907,7 @@ class GroupTransferUiTests(unittest.TestCase):
                 return_value=api,
             ), patch(
                 "ui.group_transfer.background",
-                side_effect=lambda _window, _title, work: work(lambda *_: None),
+                side_effect=lambda _window, _title, work, **_kwargs: work(lambda *_: None),
             ), patch(
                 "ui.group_transfer.review",
                 side_effect=[True, False],

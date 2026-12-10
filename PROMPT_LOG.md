@@ -75,3 +75,26 @@ All user prompts during a session are recorded here with timestamps.
 - **[2026-12-10 10:42:28 EST]** "yes" [Approved read-only LDAP verification against the saved pollicove.net profile.]
 - **[2026-12-10 10:47:05 EST]** "What is this message? Is it an error or wanring? qt.accessibility.table: Cell requested for row 0 is out of bounds for table with 0 rows! Resizing table model."
 - **[2026-12-10 10:47:50 EST]** "bump version to .865, commit to main and push"
+- **[2026-12-10 10:54:36 EST]** "explain this issue The broader suite still exposes the known Qt teardown crash and the tiny-window geometry failure reproduced on the 0.864 baseline. Both are documented as active issues in pastissues.md."
+- **[2026-12-10 10:56:01 EST]** "is QT the best tool to use?"
+- **[2026-12-10 10:57:06 EST]** "what value should I use for multi-value delimiter" [Screenshot of group CSV import delimiter prompt.]
+- **[2026-12-10 11:00:31 EST]** "explain this screen"
+- **[2026-12-10 11:25:09 EST]** "give guidance on this window" [Screenshot of PingOne group import scope selection.]
+- **[2026-12-10 11:35:10 EST]** "for multi value window in the group export give some guidance on what is expected for the application ... for scope for groups, same thing, give guidance on what is expected for the application" [Requested in-dialog delimiter guidance, scope guidance, and current-environment default.]
+- **[2026-12-10 11:43:05 EST]** "For the default scope, make it clear that these are for PingOne populations. Scope makes one think of access management. Note that populations can be changed later if needed."
+- **[2026-12-10 11:53:54 EST]** "after the" [Message appears incomplete.]
+- **[2026-12-10 12:04:10 EST]** "stop"
+- **[2026-12-10 12:04:49 EST]** "Fix the Group Import post-population stall; use shared normalization for CSV and LDAP, parent-first two-pass creation/nesting, hierarchy-aware review/progress, and visible cycle/missing-parent errors." [Detailed migration-tool requirements supplied in pasted content.]
+- **[2026-12-10 12:15:16 EST]** "yes" [Approved the hierarchy import plan and read-only mattp preflight; no PingOne writes authorized.]
+- **[2026-12-10 12:27:23 EST]** "yes" [Explicitly approved read-only connection to mattp PingOne for preflight; no writes.]
+- **[2026-12-10 13:40:40 EST]** "I am still not seeing any evidence that an import happens after setting mutlivalue and population information. I see no groups in PingOne"
+- **[2026-12-10 13:41:28 EST]** "yes" [Approved read-only mattp group listing to verify imports; no writes.]
+- **[2026-12-10 13:44:33 EST]** "no" [User does not see Optional: Replace Direct Memberships after population selection.]
+- **[2026-12-10 13:46:50 EST]** "is the code trying to write the groups to pingone from the csv"
+- **[2026-12-10 13:50:13 EST]** "confirm we can get to step 2"
+- **[2026-12-10 13:53:27 EST]** "[CSV selected on the user's Desktop]" [User selecting this exact CSV for multi-value import diagnosis.]
+- **[2026-12-10 13:57:39 EST]** "silent return to groups tab" [After population OK in updated instrumented app.]
+- **[2026-12-10 13:59:02 EST]** "do I need to close and reopen the running instance"
+- **[2026-12-10 14:01:41 EST]** "just goes back to the group management tab" [Exact user reproduction traced to the source-dictionary/QListWidget shadowing TypeError.]
+- **[2026-12-10 14:08:17 EST]** "will test now. what did you need to do" [Asked for explanation of the confirmed root-cause fix before testing.]
+- **[2026-12-10 14:10:24 EST]** "this is working! update, commit to main, push" [User confirmed the live import worked; requested documentation, commit, and push.]

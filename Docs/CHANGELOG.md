@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Extended the source-independent CSV/LDAP import graph with hierarchy depth and parent-first group creation/nesting, and added hierarchy/population details to Import Review.
+- Clarified that unscoped group imports select a PingOne population assignment, not access permissions; preselected environment-wide (no population) and documented later population changes in PingOne.
+
+### Fixed
+
+- Fixed a `groups` source-dictionary/`QListWidget` variable-shadowing `TypeError` that aborted CSV imports after population selection before Import Review. Unexpected Python errors in this UI action are now logged and displayed instead of silently returning to the Groups tab.
+- Added phase-specific progress, a validation error review, and connection-log traces to the population-to-review import transition, including population/review decisions and sanitized group API method/path/status evidence. Create Groups now retains the parent-first two-pass pipeline and reports creation, nesting, membership, and verification totals.
+
 ### Documentation
 
 - Added project-level `CLAUDE.md` instructions so the approved development rules and pre-change checklist apply automatically to every Claude Code session in this repository.

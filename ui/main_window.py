@@ -306,8 +306,19 @@ Importing Groups:
     Source headers must be nonempty and unique; each mapped target must be unique.
   • Use group, nesting, and membership record types for group definitions, parent/child
     relationships, and direct user memberships. Users must already exist in PingOne.
-  • A members cell contains a JSON array of usernames, or a delimiter-separated list
-    if you specify a delimiter. Escape the delimiter with a backslash when needed.
+  • A members cell uses a JSON array of usernames in application exports; leave the delimiter
+    blank for JSON. For third-party CSV cells such as alice;bob, enter ; instead. Do not use
+    the CSV column comma; escape a literal delimiter with a backslash.
+  • Groups without a population assignment default to Environment-wide (no population)
+    in the current PingOne environment. Choose a named PingOne population only for
+    population-specific groups; users must belong there and nesting must be compatible.
+    This is population assignment, not access permissions, and can be changed later in PingOne.
+    Explicit scopes are preserved; conflicting existing groups are not modified.
+  • Import Review shows each group's hierarchy depth and resolved PingOne population.
+    Groups are created parent-first, then nesting and direct memberships are linked.
+  • Cycles and missing parents are rejected before any writes. Parsing and API errors during
+    planning produce an error review, never an attempted import. Progress and completion
+    stages are shown, and planning failures are recorded in connection_errors.log.
   • Select "Remember mapping for this profile" to reuse the mapping.
   • Imports are additive by default. You can select existing groups for replacement
     of direct memberships and review removals before applying changes.

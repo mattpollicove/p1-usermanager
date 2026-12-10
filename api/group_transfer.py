@@ -165,6 +165,22 @@ def child_first(nodes, edges):
     return ordered
 
 
+def normalized_hierarchy(nodes, edges):
+    """Return source-agnostic nodes parent-first and their hierarchy depths.
+
+    Node identifiers can be CSV keys, LDAP DNs, PingOne IDs, or typed references.
+    ``edges`` remains ``(child, parent)`` throughout the transfer pipeline.
+    """
+    ordered = list(reversed(child_first(nodes, edges)))
+    parents = defaultdict(set)
+    for child, parent in set(edges):
+        parents[child].add(parent)
+    depths = {}
+    for node in ordered:
+        depths[node] = max((depths[parent] + 1 for parent in parents[node]), default=0)
+    return ordered, depths
+
+
 def scope_of(record):
     return (record.get("population") or {}).get("id") or "environment"
 
@@ -178,6 +194,7 @@ class ImportPlan:
     remove: list[tuple[str, str]]
     group_labels: dict[str, str]
     user_labels: dict[str, str]
+    depths: dict[str, int] = field(default_factory=dict)
 
     def operations(self):
         for group in self.create:
@@ -197,6 +214,28 @@ class ImportPlan:
         elif action != "Create group":
             value = self.user_labels[value]
         return f"{action}: {label} | {value}"
+
+    def review_lines(self):
+        """Describe all writes with hierarchy and population details for review."""
+        lines = []
+        for operation in self.operations():
+            action, group, value = operation
+            depth = self.depths.get(group, 0)
+            indent = "  " * depth
+            if action == "Create group":
+                population = "Environment-wide (no population)" if value == "environment" else value
+                lines.append(
+                    f"{indent}Create group: {self.group_labels[group]} | "
+                    f"PingOne population: {population} | Hierarchy depth: {depth}"
+                )
+            elif action == "Nest child in parent":
+                lines.append(
+                    f"{indent}Link hierarchy: child {self.group_labels[group]} -> "
+                    f"parent {self.group_labels[value]} | Child depth: {depth}"
+                )
+            else:
+                lines.append(indent + self.describe(operation))
+        return lines
 
 
 def resolve_groups(data, groups, populations, default_scope):
@@ -251,10 +290,14 @@ def resolve_groups(data, groups, populations, default_scope):
     return resolved, new
 
 
-async def preflight(api, data: Transfer, default_scope="", replacement=frozenset()):
+async def preflight(api, data: Transfer, default_scope="", replacement=frozenset(), progress=None):
+    """Resolve a source-independent import plan without making any writes."""
+    report = progress or (lambda *_: None)
+    report(0, 0, "Loading existing PingOne groups and users...")
     groups = await api.groups()
     users = await api.users() if data.members or replacement else []
     populations = await api.populations() if data.groups else {}
+    report(0, 0, "Resolving PingOne populations and source group references...")
     known = {group["id"]: group for group in groups}
     users_by_id = {user["id"]: user for user in users}
     usernames = defaultdict(list)
@@ -294,7 +337,8 @@ async def preflight(api, data: Transfer, default_scope="", replacement=frozenset
 
     nest, current_edges = [], set()
     if data.nesting:
-        for target in known:
+        for index, target in enumerate(sorted(known), 1):
+            report(index, len(known), "Validating parent-child hierarchy...")
             for parent in await api.parents(target):
                 if parent not in known:
                     raise ValueError(f"Nesting references unreadable PingOne group {parent!r}.")
@@ -312,10 +356,21 @@ async def preflight(api, data: Transfer, default_scope="", replacement=frozenset
                     raise ValueError("Cannot change nesting of a special or dynamic group.")
                 nest.append((child, parent))
         proposed_edges = [(node(child), node(parent)) for child, parent in nest]
-        child_first({endpoint for edge in current_edges.union(proposed_edges) for endpoint in edge},
-                    current_edges.union(proposed_edges))
+    graph_nodes = {node(key) for key in set(data.groups).union(resolved)}
+    graph_nodes.update(endpoint for edge in current_edges for endpoint in edge)
+    ordered, depths = normalized_hierarchy(graph_nodes, current_edges.union(
+        (node(child), node(parent)) for child, parent in nest
+    ))
+    nest.sort(key=lambda edge: (
+        depths[node(edge[1])], depths[node(edge[0])], edge[0], edge[1]
+    ))
+    create_keys = [key for kind, key in ordered if kind == "source" and key in new]
+    create = [new[key] for key in create_keys]
+    plan_depths = {key: depths[node(key)] for key in set(data.groups).union(resolved)}
+
     add, remove = [], []
-    for key in sorted(affected):
+    for index, key in enumerate(sorted(affected), 1):
+        report(index, len(affected), "Checking current direct memberships...")
         current = set()
         if key in resolved:
             for user in await api.direct_members(resolved[key]):
@@ -330,8 +385,11 @@ async def preflight(api, data: Transfer, default_scope="", replacement=frozenset
     }
     group_labels.update({key: f"{group.name} [{group.scope}; source: {key}]"
                          for key, group in new.items()})
-    return ImportPlan(resolved, list(new.values()), nest, add, remove, group_labels,
-                      {key: f"{user.get('username', key)} [{key}]" for key, user in users_by_id.items()})
+    return ImportPlan(
+        resolved, create, nest, add, remove, group_labels,
+        {key: f"{user.get('username', key)} [{key}]" for key, user in users_by_id.items()},
+        plan_depths,
+    )
 
 
 async def apply_import(api, plan: ImportPlan, progress):
@@ -340,7 +398,16 @@ async def apply_import(api, plan: ImportPlan, progress):
     operations = list(plan.operations())
     for index, (action, group, value) in enumerate(operations):
         label = plan.describe(operations[index])
-        progress(index, len(operations), label)
+        if action == "Create group":
+            phase = ("Creating parent groups..." if plan.depths.get(group, 0) == 0
+                     else f"Creating child groups (depth {plan.depths[group]})...")
+        else:
+            phase = {
+                "Nest child in parent": "Linking nested group hierarchy...",
+                "Add direct member": "Adding direct members...",
+                "REMOVE direct member": "Removing replaced direct members...",
+            }[action]
+        progress(index, len(operations), f"{phase}\n{label}")
         try:
             if action == "Create group":
                 ids[group] = await api.create_group(creates[group])
@@ -355,6 +422,7 @@ async def apply_import(api, plan: ImportPlan, progress):
         completed.append(label)
     try:
         if creates:
+            progress(len(operations), len(operations), "Verifying group creation and populations...")
             by_id = {group["id"]: group for group in await api.groups()}
             for key, group in creates.items():
                 if ids[key] not in by_id or scope_of(by_id[ids[key]]) != group.scope:
@@ -370,7 +438,7 @@ async def apply_import(api, plan: ImportPlan, progress):
         verified = completed
     except (ValueError, KeyError, RuntimeError) as exc:
         return completed, f"Writes returned success, but read-back failed: {exc}"
-    progress(len(operations), len(operations), "Verified")
+    progress(len(operations), len(operations), "Verified creation, nesting, and memberships.")
     return verified, ""
 
 
